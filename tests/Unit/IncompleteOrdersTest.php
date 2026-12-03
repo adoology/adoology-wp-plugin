@@ -9,8 +9,10 @@ namespace Adoology\Tests\Unit;
 use Adoology\Crypto;
 use Adoology\IncompleteOrders;
 use Adoology\Tests\TestCase;
+use Mockery;
 use ReflectionMethod;
 use stdClass;
+use WC_Order;
 
 use function Brain\Monkey\Functions\when;
 
@@ -424,5 +426,156 @@ class IncompleteOrdersTest extends TestCase
         $this->assertSame($ipSubject, IncompleteOrders::client_identifier());
 
         unset($_SERVER['REMOTE_ADDR'], $_COOKIE[IncompleteOrders::COOKIE_ANON]);
+    }
+
+    /**
+     * @covers ::order_created
+     */
+    public function test_order_created_binds_tracked_checkout_from_cookie()
+    {
+        $this->mock_order_identity_environment();
+        when('wc_get_orders')->justReturn([]);
+        $checkout_id = '12345678-1234-4234-8234-123456789abc';
+        $session_id = '32345678-1234-4234-8234-123456789abc';
+        $anonymous_id = '22345678-1234-4234-8234-123456789abc';
+        $this->tracked_checkout_wpdb($checkout_id, $session_id, $anonymous_id);
+        $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT] = $checkout_id;
+
+        $order = $this->order_with_meta([], $written);
+        IncompleteOrders::order_created(501, $order);
+
+        $this->assertSame($checkout_id, $written['_adoology_checkout_id'] ?? null);
+        $this->assertSame($session_id, $written['_adoology_session_id'] ?? null);
+        $this->assertSame($anonymous_id, $written['_adoology_anonymous_id'] ?? null);
+        unset($GLOBALS['wpdb'], $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT]);
+    }
+
+    /**
+     * @covers ::order_created
+     */
+    public function test_order_created_prefers_posted_checkout_field()
+    {
+        $this->mock_order_identity_environment();
+        when('wc_get_orders')->justReturn([]);
+        $posted_id = '12345678-1234-4234-8234-123456789abc';
+        $session_id = '32345678-1234-4234-8234-123456789abc';
+        $anonymous_id = '22345678-1234-4234-8234-123456789abc';
+        $this->tracked_checkout_wpdb($posted_id, $session_id, $anonymous_id);
+        $_POST['_adoology_checkout_id'] = $posted_id;
+        $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT] = '92345678-1234-4234-8234-123456789abc';
+
+        $order = $this->order_with_meta([], $written);
+        IncompleteOrders::order_created(502, $order);
+
+        $this->assertSame($posted_id, $written['_adoology_checkout_id'] ?? null);
+        $this->assertSame($session_id, $written['_adoology_session_id'] ?? null);
+        unset($GLOBALS['wpdb'], $_POST['_adoology_checkout_id'], $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT]);
+    }
+
+    /**
+     * @covers ::order_created
+     */
+    public function test_order_created_without_tracked_checkout_binds_nothing()
+    {
+        $this->mock_order_identity_environment();
+        $this->tracked_checkout_wpdb('12345678-1234-4234-8234-123456789abc', '32345678-1234-4234-8234-123456789abc', '22345678-1234-4234-8234-123456789abc');
+        $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT] = '92345678-1234-4234-8234-123456789abc';
+
+        $order = $this->order_with_meta([], $written);
+        IncompleteOrders::order_created(503, $order);
+
+        $this->assertSame([], $written);
+        unset($GLOBALS['wpdb'], $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT]);
+    }
+
+    /**
+     * @covers ::order_created
+     */
+    public function test_order_created_skips_checkout_accepted_by_another_order()
+    {
+        $this->mock_order_identity_environment();
+        when('wc_get_orders')->justReturn([999]);
+        $checkout_id = '12345678-1234-4234-8234-123456789abc';
+        $this->tracked_checkout_wpdb($checkout_id, '32345678-1234-4234-8234-123456789abc', '22345678-1234-4234-8234-123456789abc');
+        $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT] = $checkout_id;
+
+        $order = $this->order_with_meta([], $written);
+        IncompleteOrders::order_created(504, $order);
+
+        $this->assertSame([], $written);
+        unset($GLOBALS['wpdb'], $_COOKIE[IncompleteOrders::COOKIE_CHECKOUT]);
+    }
+
+    /**
+     * @covers ::order_created
+     */
+    public function test_order_created_backfills_session_meta_on_bound_order()
+    {
+        $this->mock_order_identity_environment();
+        $checkout_id = '12345678-1234-4234-8234-123456789abc';
+        $session_id = '32345678-1234-4234-8234-123456789abc';
+        $anonymous_id = '22345678-1234-4234-8234-123456789abc';
+        $this->tracked_checkout_wpdb($checkout_id, $session_id, $anonymous_id);
+
+        $order = $this->order_with_meta([
+            '_adoology_checkout_id' => $checkout_id,
+            '_adoology_anonymous_id' => $anonymous_id,
+        ], $written);
+        IncompleteOrders::order_created(505, $order);
+
+        $this->assertSame($session_id, $written['_adoology_session_id'] ?? null);
+        unset($GLOBALS['wpdb']);
+    }
+
+    private function mock_order_identity_environment()
+    {
+        when('wp_salt')->justReturn('test-nonce-secret');
+        when('wp_generate_password')->justReturn('0123456789abcdef0123456789abcdef');
+        when('get_current_blog_id')->justReturn(1);
+        when('wp_generate_uuid4')->justReturn('72345678-1234-4234-8234-123456789abc');
+        when('wp_unslash')->returnArg();
+        when('get_option')->alias(fn ($name, $default = false) => $default);
+        when('WC')->justReturn((object) ['session' => null]);
+    }
+
+    private function tracked_checkout_wpdb($checkout_id, $session_id, $anonymous_id)
+    {
+        $row = [
+            'session_id' => $session_id,
+            'customer_data' => Crypto::encrypt(wp_json_encode(['anonymous_id' => $anonymous_id]), 'adoology_checkout_' . $checkout_id),
+        ];
+        $GLOBALS['wpdb'] = new class($checkout_id, $row)
+        {
+            public $prefix = 'wp_';
+
+            private $last_checkout = '';
+
+            public function __construct(private $known, private $row) {}
+
+            public function prepare($query, ...$values)
+            {
+                $this->last_checkout = (string) end($values);
+
+                return $query;
+            }
+
+            public function get_row($query, $format)
+            {
+                return $this->last_checkout === $this->known ? $this->row : null;
+            }
+        };
+    }
+
+    private function order_with_meta($meta, &$written)
+    {
+        $written = [];
+        $order = Mockery::mock(WC_Order::class);
+        $order->shouldReceive('get_meta')->andReturnUsing(static fn ($key) => $meta[$key] ?? '');
+        $order->shouldReceive('update_meta_data')->andReturnUsing(function ($key, $value) use (&$written) {
+            $written[$key] = $value;
+        });
+        $order->shouldReceive('save_meta_data');
+
+        return $order;
     }
 }

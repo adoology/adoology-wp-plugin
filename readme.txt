@@ -5,7 +5,7 @@ Requires at least: 6.2
 Requires PHP: 7.4
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.2.1
+Stable tag: 0.2.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -56,6 +56,9 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 5. Review the store privacy policy and obtain any required consent before enabling incomplete-order tracking.
 
 == Changelog ==
+
+= 0.2.2 =
+* Orders created outside the WooCommerce checkout (for example by landing-page plugins) now carry the tracked checkout and session identity, so Adoology updates the abandoned-cart entry for the purchase instead of opening a duplicate order entry.
 
 = 0.2.1 =
 * Delete Adoology WooCommerce webhooks on disconnect and uninstall so no store data is sent after removal.
