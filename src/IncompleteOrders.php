@@ -50,6 +50,7 @@ class IncompleteOrders
         add_action('rest_api_init', [self::class, 'register_routes']);
         add_action('wp_enqueue_scripts', [self::class, 'enqueue_checkout_tracker']);
         add_action('woocommerce_checkout_order_processed', [self::class, 'checkout_completed'], 30, 3);
+        add_action('woocommerce_new_order', [self::class, 'order_created'], 20, 2);
         add_action('woocommerce_store_api_cart_update_customer_from_request', [self::class, 'store_api_cart_updated'], 20, 2);
         add_action('woocommerce_store_api_checkout_update_order_from_request', [self::class, 'store_api_capture_identity'], 20, 2);
         add_action('woocommerce_store_api_checkout_order_processed', [self::class, 'store_api_checkout_completed'], 30, 1);
@@ -514,7 +515,10 @@ class IncompleteOrders
     public static function checkout_completed($order_id, $posted, $order)
     {
         if ($order instanceof WC_Order) {
-            $order->update_meta_data('_adoology_checkout_id', self::identity()['checkout_id']);
+            $identity = self::identity();
+            $order->update_meta_data('_adoology_checkout_id', $identity['checkout_id']);
+            $order->update_meta_data('_adoology_session_id', $identity['session_id']);
+            $order->update_meta_data('_adoology_anonymous_id', $identity['anonymous_id']);
             $order->save_meta_data();
         }
     }
@@ -527,11 +531,163 @@ class IncompleteOrders
     public static function store_api_checkout_completed($order)
     {
         if ($order instanceof WC_Order) {
+            $identity = self::identity();
             if (!self::is_uuid((string) $order->get_meta('_adoology_checkout_id', true))) {
-                $order->update_meta_data('_adoology_checkout_id', self::identity()['checkout_id']);
+                $order->update_meta_data('_adoology_checkout_id', $identity['checkout_id']);
+            }
+            if (!self::is_uuid((string) $order->get_meta('_adoology_session_id', true))) {
+                $order->update_meta_data('_adoology_session_id', $identity['session_id']);
+            }
+            if (!self::is_uuid((string) $order->get_meta('_adoology_anonymous_id', true))) {
+                $order->update_meta_data('_adoology_anonymous_id', $identity['anonymous_id']);
             }
             $order->save_meta_data();
         }
+    }
+
+    /**
+     * Bind the tracked checkout identity to an order created outside the
+     * WooCommerce checkout pipeline.
+     *
+     * Landing-page plugins and other programmatic order creation never pass
+     * through the checkout hooks above, so their orders carried no checkout
+     * identity at all: the order payload Adoology received had nothing to
+     * match the abandoned-cart entry with, and a duplicate entry was opened
+     * instead of updating it. The identity is bound only when it names a
+     * checkout this browser actually tracked (a stored snapshot row exists)
+     * and no other order has already consumed that checkout.
+     *
+     * @param  int  $order_id  Order ID.
+     * @param  mixed  $order  Order object passed by the hook, when available.
+     */
+    public static function order_created($order_id, $order = null)
+    {
+        if (!$order instanceof WC_Order) {
+            $order = wc_get_order($order_id);
+        }
+        if (!$order instanceof WC_Order) {
+            return;
+        }
+        $bound = (string) $order->get_meta('_adoology_checkout_id', true);
+        if (self::is_uuid($bound)) {
+            self::backfill_identity_meta($order, $bound);
+
+            return;
+        }
+        foreach (self::order_identity_candidates() as $checkout_id) {
+            $row = self::stored_checkout_row($checkout_id);
+            if ($row === null) {
+                continue;
+            }
+            $accepted = self::accepted_order_id($checkout_id);
+            if ($accepted > 0 && $accepted !== (int) $order_id) {
+                continue;
+            }
+            self::write_identity_meta($order, $checkout_id, $row);
+            $order->save_meta_data();
+
+            return;
+        }
+    }
+
+    /**
+     * Checkout identity candidates for an order created outside checkout, in
+     * the order they should be trusted: the hidden field the tracker adds to
+     * every form it binds, the checkout cookie kept on the storefront, then
+     * the WooCommerce session identity.
+     *
+     * @return list<string>
+     */
+    private static function order_identity_candidates()
+    {
+        $candidates = [];
+        // The posted value is only ever used to look up a snapshot this
+        // browser already tracked; it is never trusted on its own.
+        $posted = isset($_POST['_adoology_checkout_id']) ? sanitize_text_field(wp_unslash($_POST['_adoology_checkout_id'])) : '';
+        if (self::is_uuid($posted)) {
+            $candidates[] = $posted;
+        }
+        $cookie = isset($_COOKIE[self::COOKIE_CHECKOUT]) ? sanitize_text_field(wp_unslash($_COOKIE[self::COOKIE_CHECKOUT])) : '';
+        if (self::is_uuid($cookie)) {
+            $candidates[] = $cookie;
+        }
+        $session_checkout = self::identity()['checkout_id'];
+        if (self::is_uuid($session_checkout)) {
+            $candidates[] = $session_checkout;
+        }
+
+        return array_values(array_unique($candidates));
+    }
+
+    /**
+     * Stored snapshot row for one checkout, or null when no checkout was
+     * tracked under that identity.
+     *
+     * @param  string  $checkout_id  Checkout UUID.
+     * @return array|null
+     */
+    private static function stored_checkout_row($checkout_id)
+    {
+        global $wpdb;
+
+        if (!self::is_uuid($checkout_id)) {
+            return null;
+        }
+        $row = $wpdb->get_row($wpdb->prepare('SELECT session_id, customer_data FROM %i WHERE checkout_id = %s', Database::incomplete_table(), $checkout_id), ARRAY_A);
+
+        return is_array($row) ? $row : null;
+    }
+
+    /**
+     * Write the full identity triple as order meta, so the order payload
+     * Adoology receives can be matched by checkout or by session. Values
+     * come from the stored snapshot; the live session identity only fills
+     * gaps for its own checkout.
+     *
+     * @param  WC_Order  $order  Order.
+     * @param  string  $checkout_id  Checkout UUID.
+     * @param  array|null  $row  Stored snapshot row, when one exists.
+     */
+    private static function write_identity_meta($order, $checkout_id, $row = null)
+    {
+        $order->update_meta_data('_adoology_checkout_id', $checkout_id);
+        $session_id = is_array($row) && self::is_uuid((string) ($row['session_id'] ?? '')) ? (string) $row['session_id'] : '';
+        $customer = is_array($row) ? self::customer_payload((string) ($row['customer_data'] ?? ''), $checkout_id) : [];
+        $anonymous_id = is_string($customer['anonymous_id'] ?? null) ? (string) $customer['anonymous_id'] : '';
+        if ($session_id === '' || !self::is_uuid($anonymous_id)) {
+            $identity = self::identity();
+            if ((string) $identity['checkout_id'] === $checkout_id) {
+                $session_id = $session_id !== '' ? $session_id : (string) $identity['session_id'];
+                $anonymous_id = self::is_uuid($anonymous_id) ? $anonymous_id : (string) $identity['anonymous_id'];
+            }
+        }
+        if (self::is_uuid($session_id)) {
+            $order->update_meta_data('_adoology_session_id', $session_id);
+        }
+        if (self::is_uuid($anonymous_id)) {
+            $order->update_meta_data('_adoology_anonymous_id', $anonymous_id);
+        }
+    }
+
+    /**
+     * Orders bound before the session identity was stored next to the
+     * checkout identity keep working: add the missing pieces when the
+     * stored snapshot can still supply them.
+     *
+     * @param  WC_Order  $order  Order.
+     * @param  string  $checkout_id  Checkout UUID already on the order.
+     */
+    private static function backfill_identity_meta($order, $checkout_id)
+    {
+        if (self::is_uuid((string) $order->get_meta('_adoology_session_id', true)) && self::is_uuid((string) $order->get_meta('_adoology_anonymous_id', true))) {
+            return;
+        }
+        $row = self::stored_checkout_row($checkout_id);
+        if ($row === null) {
+            return;
+        }
+        self::write_identity_meta($order, $checkout_id, $row);
+        $order->save_meta_data();
     }
 
     public static function payment_successful($result, $order_id)
