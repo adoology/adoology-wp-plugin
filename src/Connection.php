@@ -186,7 +186,13 @@ class Connection
     }
 
     /**
-     * Remove backend channel and local connection state.
+     * Remove local connection state only.
+     *
+     * The channel in Adoology is managed from the Adoology panel and is
+     * deliberately left in place: disconnecting here stops this store
+     * from sending data, nothing more. The pending-revoke material
+     * stored during disconnect still lets Adoology complete a key
+     * revocation afterwards.
      *
      * @return true|WP_Error
      */
@@ -205,37 +211,16 @@ class Connection
             Options::update('adoology_pending_revoke_created_at', time());
         }
 
-        $remote = true;
-        if ($connection_id !== '') {
-            $key = (string) Options::get('adoology_disconnect_idempotency_key', '');
-            if ($key === '') {
-                $key = ApiClient::new_idempotency_key();
-                Options::update('adoology_disconnect_idempotency_key', $key);
-            }
-            $remote = ApiClient::delete_connection($connection_id, $key);
-            if (is_wp_error($remote) && ApiClient::error_status($remote) === 404) {
-                $remote = true;
-            }
-        }
-
-        // Local cleanup always runs: the merchant asked to stop sharing data.
+        // Local cleanup always runs: the merchant asked to stop sharing
+        // data. No request is sent to Adoology: the channel there stays
+        // exactly as it is, for the merchant to remove — or reconnect
+        // to — from the Adoology panel.
         self::cleanup_local(true);
         Options::update('adoology_connection_state', [
             'status' => 'disconnected',
             'checked_at' => gmdate('Y-m-d H:i:s'),
         ]);
         Options::delete('adoology_last_error');
-
-        if (is_wp_error($remote)) {
-            return self::fail(new WP_Error(
-                'adoology_remote_disconnect_failed',
-                sprintf(
-                    /* translators: %s: API error message. */
-                    __('The store was disconnected here, but Adoology could not remove the connection (%s). Remove the store in Adoology → Connections.', 'adoology-for-woocommerce'),
-                    $remote->get_error_message()
-                )
-            ));
-        }
 
         return true;
     }

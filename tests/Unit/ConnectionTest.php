@@ -281,28 +281,7 @@ class ConnectionTest extends TestCase
     /**
      * @covers ::disconnect
      */
-    public function test_disconnect_deletes_the_backend_connection_before_local_cleanup()
-    {
-        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
-        $requests = [];
-        $this->stubDisconnectEnvironment($options, $requests, 204);
-        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
-        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
-
-        $this->assertTrue(Connection::disconnect());
-
-        $this->assertSame([
-            ['url' => 'https://api.adoology.com/v1/channel-connections/01ARZ3NDEKTSV4RRFFQ69G5FAV', 'method' => 'DELETE'],
-        ], $requests);
-        $this->assertArrayNotHasKey('adoology_connection_id', $options);
-        $this->assertArrayNotHasKey('adoology_api_token', $options);
-        $this->assertSame('disconnected', $options['adoology_connection_state']['status']);
-    }
-
-    /**
-     * @covers ::disconnect
-     */
-    public function test_disconnect_still_cleans_up_locally_when_the_backend_refuses()
+    public function test_disconnect_is_local_only_and_never_calls_the_backend()
     {
         $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
         $requests = [];
@@ -310,26 +289,12 @@ class ConnectionTest extends TestCase
         $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
         $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
 
-        $result = Connection::disconnect();
-
-        $this->assertInstanceOf(\WP_Error::class, $result);
-        $this->assertSame('adoology_remote_disconnect_failed', $result->get_error_code());
-        $this->assertArrayNotHasKey('adoology_connection_id', $options);
-        $this->assertSame('disconnected', $options['adoology_connection_state']['status']);
-    }
-
-    /**
-     * @covers ::disconnect
-     */
-    public function test_disconnect_treats_a_missing_backend_connection_as_removed()
-    {
-        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
-        $requests = [];
-        $this->stubDisconnectEnvironment($options, $requests, 404);
-        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
-        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
-
         $this->assertTrue(Connection::disconnect());
+
+        $this->assertSame([], $requests);
+        $this->assertArrayNotHasKey('adoology_connection_id', $options);
+        $this->assertArrayNotHasKey('adoology_api_token', $options);
+        $this->assertSame('disconnected', $options['adoology_connection_state']['status']);
     }
 
     /**
