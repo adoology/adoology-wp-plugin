@@ -5,7 +5,7 @@ Requires at least: 6.2
 Requires PHP: 7.4
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.2.3
+Stable tag: 0.2.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -56,6 +56,9 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 5. Review the store privacy policy and obtain any required consent before enabling incomplete-order tracking.
 
 == Changelog ==
+
+= 0.2.4 =
+* Disconnecting is local-only again: the plugin no longer deletes the connection in Adoology. The channel stays in the Adoology panel, where it can be removed or reconnected later; disconnecting here only stops this store from sending data.
 
 = 0.2.3 =
 * Disconnecting a store now also removes the connection in Adoology. If that removal fails, the store still disconnects here and says the connection could not be removed on the Adoology side.
