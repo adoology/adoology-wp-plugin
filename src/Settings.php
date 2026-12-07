@@ -295,7 +295,32 @@ class Settings
         $result = $connection_id === ''
             ? new WP_Error('adoology_not_connected', __('Connect the store before starting synchronization.', 'adoology-for-woocommerce'))
             : ApiClient::start_product_sync($connection_id);
+        if ($connection_id !== '' && !is_wp_error($result)) {
+            delete_transient('adoology_sync_runs_' . md5($connection_id));
+        }
         $this->redirect_with_result('adoology_sync', is_wp_error($result) ? $result : true);
+    }
+
+    /**
+     * Recent sync runs, cached briefly so the Sync page never waits on the API
+     * on every load.
+     *
+     * @param  string  $connection_id  Connection ID.
+     * @return array|WP_Error
+     */
+    public static function cached_sync_runs($connection_id)
+    {
+        $transient = 'adoology_sync_runs_' . md5((string) $connection_id);
+        $cached = get_transient($transient);
+        if (is_array($cached)) {
+            return $cached;
+        }
+        $runs = ApiClient::get_sync_runs($connection_id);
+        if (!is_wp_error($runs)) {
+            set_transient($transient, $runs, MINUTE_IN_SECONDS);
+        }
+
+        return $runs;
     }
 
     /**
@@ -425,6 +450,13 @@ class Settings
                 </form>
             <?php else : ?>
                 <p><?php esc_html_e('Adoology owns WooCommerce API-key provisioning, webhooks, and initial synchronization for this connection.', 'adoology-for-woocommerce'); ?></p>
+                <?php if ($status === 'needs_reconnect') : ?>
+                    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" class="adoology-connection-action">
+                        <?php wp_nonce_field('adoology_connect'); ?>
+                        <input type="hidden" name="action" value="adoology_connect" />
+                        <?php submit_button(__('Repair Connection', 'adoology-for-woocommerce'), 'primary', 'submit', false, $token_set ? [] : ['disabled' => 'disabled']); ?>
+                    </form>
+                <?php endif; ?>
                 <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" class="adoology-connection-action">
                     <?php wp_nonce_field('adoology_test_connection'); ?>
                     <input type="hidden" name="action" value="adoology_test_connection" />
@@ -504,7 +536,7 @@ class Settings
     {
         $this->guard_page();
         $connection_id = Connection::connection_id();
-        $runs = $connection_id ? ApiClient::get_sync_runs($connection_id) : new WP_Error('not_connected', __('Store is not connected.', 'adoology-for-woocommerce'));
+        $runs = $connection_id ? self::cached_sync_runs($connection_id) : new WP_Error('not_connected', __('Store is not connected.', 'adoology-for-woocommerce'));
         ?>
         <div class="wrap"><h1><?php esc_html_e('Adoology Sync', 'adoology-for-woocommerce'); ?></h1>
             <?php $this->render_action_notice(); ?>
@@ -632,6 +664,7 @@ class Settings
                 absint((int) Options::get('adoology_fraud_hold_threshold', 60)),
                 absint((int) Options::get('adoology_fraud_block_threshold', 90))
             ); ?></p>
+            <?php if (Blocklist::available()) : ?>
             <?php $blocklist = Blocklist::summary(); ?>
             <h2><?php esc_html_e('Workspace blocklist', 'adoology-for-woocommerce'); ?></h2>
             <p><?php esc_html_e('Phones, IP addresses and devices blocked in Adoology are refused at checkout. Manage the list in Adoology → Settings → Blocklist.', 'adoology-for-woocommerce'); ?></p>
@@ -652,6 +685,7 @@ class Settings
                 <input type="hidden" name="action" value="adoology_sync_blocklist" />
                 <?php submit_button(__('Sync now', 'adoology-for-woocommerce'), 'secondary', 'submit', false); ?>
             </form>
+            <?php endif; ?>
             <h2><?php esc_html_e('Flagged orders', 'adoology-for-woocommerce'); ?></h2>
             <table class="widefat striped"><thead><tr><th><?php esc_html_e('Order', 'adoology-for-woocommerce'); ?></th><th><?php esc_html_e('Score', 'adoology-for-woocommerce'); ?></th><th><?php esc_html_e('Action', 'adoology-for-woocommerce'); ?></th><th><?php esc_html_e('Signals', 'adoology-for-woocommerce'); ?></th><th><?php esc_html_e('Status', 'adoology-for-woocommerce'); ?></th></tr></thead><tbody>
             <?php if (!$orders) : ?><tr><td colspan="5"><?php esc_html_e('No flagged orders.', 'adoology-for-woocommerce'); ?></td></tr><?php endif; ?>
@@ -692,7 +726,9 @@ class Settings
                     <?php $this->number_row('adoology_incomplete_timeout_minutes', __('Mark incomplete after (minutes)', 'adoology-for-woocommerce'), 5, 1440); ?>
                     <?php $this->number_row('adoology_incomplete_expire_days', __('Expire data after (days)', 'adoology-for-woocommerce'), 1, 90); ?>
                     <?php $this->checkbox_row('adoology_fraud_enabled', __('Fraud and bot protection', 'adoology-for-woocommerce')); ?>
-                    <?php $this->checkbox_row('adoology_blocklist_enabled', __('Enforce the Adoology blocklist at checkout', 'adoology-for-woocommerce')); ?>
+                    <?php if (Blocklist::available()) : ?>
+                        <?php $this->checkbox_row('adoology_blocklist_enabled', __('Enforce the Adoology blocklist at checkout', 'adoology-for-woocommerce')); ?>
+                    <?php endif; ?>
                     <tr><th scope="row"><label for="adoology_ip_source"><?php esc_html_e('Visitor IP comes from', 'adoology-for-woocommerce'); ?></label></th><td>
                         <?php $ip_source = (string) Options::get('adoology_ip_source', 'remote_addr'); ?>
                         <select id="adoology_ip_source" name="adoology_ip_source">

@@ -220,6 +220,136 @@ class ConnectionTest extends TestCase
     }
 
     /**
+     * In-memory options plus an HTTP stub that records requests and answers
+     * with the given status.
+     *
+     * @param  array<string, mixed>  $options
+     * @param  array<int, array{url: string, method: string}>  $requests
+     */
+    private function stubDisconnectEnvironment(array &$options, array &$requests, int $status)
+    {
+        global $wpdb;
+
+        $wpdb = Mockery::mock(stdClass::class);
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('esc_like')->andReturnUsing(static fn ($value): string => (string) $value);
+        $wpdb->shouldReceive('prepare')->andReturnUsing(static fn (string $sql): string => $sql);
+        $wpdb->shouldReceive('get_results')->andReturn([]);
+
+        when('__')->returnArg();
+        when('sanitize_text_field')->returnArg();
+        when('wp_salt')->justReturn('test-auth-secret');
+        when('get_current_blog_id')->justReturn(1);
+        when('get_option')->alias(function ($name, $default = false) use (&$options) {
+            return array_key_exists($name, $options) ? $options[$name] : $default;
+        });
+        when('add_option')->alias(function ($name, $value) use (&$options) {
+            $options[$name] = $value;
+
+            return true;
+        });
+        when('update_option')->alias(function ($name, $value) use (&$options) {
+            $options[$name] = $value;
+
+            return true;
+        });
+        when('delete_option')->alias(function ($name) use (&$options) {
+            unset($options[$name]);
+
+            return true;
+        });
+        when('wp_http_validate_url')->alias(fn ($url) => filter_var($url, FILTER_VALIDATE_URL) ? $url : false);
+        when('wp_parse_url')->alias(fn ($url, $component = -1) => parse_url($url, $component));
+        when('esc_url_raw')->returnArg();
+        when('untrailingslashit')->alias(fn ($value) => rtrim((string) $value, '/'));
+        when('home_url')->alias(fn ($path = '') => 'https://woo.test' . $path);
+        when('wp_generate_uuid4')->justReturn('12345678-1234-4234-8234-123456789abc');
+        when('wp_safe_remote_request')->alias(function ($url, $arguments) use (&$requests, $status) {
+            $requests[] = ['url' => $url, 'method' => $arguments['method']];
+
+            return [
+                'response' => ['code' => $status],
+                'headers' => ['content-type' => 'application/json'],
+                'body' => $status === 204 ? '' : wp_json_encode(['message' => 'Server error']),
+            ];
+        });
+        when('wp_remote_retrieve_response_code')->alias(fn ($response) => $response['response']['code']);
+        when('wp_remote_retrieve_body')->alias(fn ($response) => $response['body']);
+        when('wp_remote_retrieve_header')->alias(fn ($response, $header) => $response['headers'][strtolower($header)] ?? '');
+    }
+
+    /**
+     * @covers ::disconnect
+     */
+    public function test_disconnect_deletes_the_backend_connection_before_local_cleanup()
+    {
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        $requests = [];
+        $this->stubDisconnectEnvironment($options, $requests, 204);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
+
+        $this->assertTrue(Connection::disconnect());
+
+        $this->assertSame([
+            ['url' => 'https://api.adoology.com/v1/channel-connections/01ARZ3NDEKTSV4RRFFQ69G5FAV', 'method' => 'DELETE'],
+        ], $requests);
+        $this->assertArrayNotHasKey('adoology_connection_id', $options);
+        $this->assertArrayNotHasKey('adoology_api_token', $options);
+        $this->assertSame('disconnected', $options['adoology_connection_state']['status']);
+    }
+
+    /**
+     * @covers ::disconnect
+     */
+    public function test_disconnect_still_cleans_up_locally_when_the_backend_refuses()
+    {
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        $requests = [];
+        $this->stubDisconnectEnvironment($options, $requests, 403);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
+
+        $result = Connection::disconnect();
+
+        $this->assertInstanceOf(\WP_Error::class, $result);
+        $this->assertSame('adoology_remote_disconnect_failed', $result->get_error_code());
+        $this->assertArrayNotHasKey('adoology_connection_id', $options);
+        $this->assertSame('disconnected', $options['adoology_connection_state']['status']);
+    }
+
+    /**
+     * @covers ::disconnect
+     */
+    public function test_disconnect_treats_a_missing_backend_connection_as_removed()
+    {
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        $requests = [];
+        $this->stubDisconnectEnvironment($options, $requests, 404);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
+
+        $this->assertTrue(Connection::disconnect());
+    }
+
+    /**
+     * @covers ::health_check
+     */
+    public function test_health_check_never_creates_a_connection_when_the_secret_is_missing()
+    {
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        $requests = [];
+        $this->stubDisconnectEnvironment($options, $requests, 201);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
+        Connection::health_check();
+
+        $this->assertSame([], $requests);
+        $this->assertSame('needs_reconnect', $options['adoology_connection_state']['status']);
+        $this->assertSame('01ARZ3NDEKTSV4RRFFQ69G5FAV', $options['adoology_connection_id']);
+    }
+
+    /**
      * @covers ::delete_managed_api_keys
      */
     public function test_delete_managed_api_keys_removes_native_suffixed_key_descriptions()

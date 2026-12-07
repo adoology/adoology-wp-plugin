@@ -113,7 +113,11 @@ final class Plugin
         if (!wp_next_scheduled(Events::PROCESS_HOOK)) {
             wp_schedule_event(time() + MINUTE_IN_SECONDS, 'adoology_five_minutes', Events::PROCESS_HOOK);
         }
-        if (!wp_next_scheduled(Blocklist::REFRESH_HOOK)) {
+        if (!Blocklist::available()) {
+            if (wp_next_scheduled(Blocklist::REFRESH_HOOK)) {
+                Scheduler::unschedule_hook(Blocklist::REFRESH_HOOK);
+            }
+        } elseif (!wp_next_scheduled(Blocklist::REFRESH_HOOK)) {
             wp_schedule_event(time() + MINUTE_IN_SECONDS, 'adoology_five_minutes', Blocklist::REFRESH_HOOK);
         }
         if (!wp_next_scheduled(Events::CLEANUP_HOOK)) {

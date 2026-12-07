@@ -10,6 +10,7 @@ use Adoology\Blocklist;
 use Adoology\Fraud;
 use Adoology\Tests\TestCase;
 
+use function Brain\Monkey\Filters\expectApplied;
 use function Brain\Monkey\Functions\when;
 
 /**
@@ -162,6 +163,7 @@ class BlocklistTest extends TestCase
      */
     public function test_checkout_from_a_blocked_phone_is_refused_regardless_of_score()
     {
+        expectApplied('adoology_blocklist_available')->andReturn(true);
         $this->options['adoology_fraud_block_threshold'] = 100;
         $this->storeList(['phone' => [hash('sha256', '+8801711311160') => ['blk_phone', 0]]]);
 
@@ -182,5 +184,22 @@ class BlocklistTest extends TestCase
         $result = Fraud::evaluate(['billing_phone' => '+880 1711-311160'], [42], false);
 
         $this->assertNotContains('blocklist_phone', $result['signals']);
+    }
+
+    /**
+     * @covers ::available
+     * @covers ::refresh
+     */
+    public function test_blocklist_stays_off_until_the_api_serves_it()
+    {
+        when('wp_safe_remote_request')->alias(function () {
+            $this->fail('The blocklist must not be requested while the API has no blocklist route.');
+        });
+        $this->storeList(['phone' => [hash('sha256', '+8801711311160') => ['blk_phone', 0]]]);
+
+        $this->assertFalse(Blocklist::available());
+        $this->assertFalse(Blocklist::enabled());
+        $this->assertTrue(Blocklist::refresh());
+        $this->assertNotContains('blocklist_phone', Fraud::evaluate(['billing_phone' => '+880 1711-311160'], [42], false)['signals']);
     }
 }

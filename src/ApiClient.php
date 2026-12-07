@@ -258,6 +258,18 @@ class ApiClient
     }
 
     /**
+     * Delete a channel connection in Adoology.
+     *
+     * @param  string  $connection_id  Connection ID.
+     * @param  string  $idempotency_key  Stable key.
+     * @return array|WP_Error
+     */
+    public static function delete_connection($connection_id, $idempotency_key)
+    {
+        return self::request('DELETE', '/channel-connections/' . rawurlencode((string) $connection_id), null, $idempotency_key, 2, 10);
+    }
+
+    /**
      * Ingest generic storefront events.
      *
      * @param  array  $events  Event batch.
@@ -293,7 +305,7 @@ class ApiClient
      */
     public static function get_sync_runs($connection_id)
     {
-        return self::request('GET', '/channel-connections/' . rawurlencode((string) $connection_id) . '/sync-runs');
+        return self::request('GET', '/channel-connections/' . rawurlencode((string) $connection_id) . '/sync-runs', null, '', 1, 10);
     }
 
     /**
