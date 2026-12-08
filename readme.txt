@@ -5,7 +5,7 @@ Requires at least: 6.2
 Requires PHP: 7.4
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.2.4
+Stable tag: 0.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,6 +55,13 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 5. Incomplete-order tracking is on by default: review the store privacy policy and obtain any required consent, or turn tracking off under Adoology > Settings.
 
 == Changelog ==
+
+= 0.3.0 =
+* Connect Store no longer creates a connection in Adoology. It looks up this store's existing WooCommerce connection by site URL and links to it; add the store in the Adoology panel first. If no matching connection is found, the store stays disconnected and says so.
+* The Test Connection button is removed; the connection status is refreshed hourly.
+* "Mark incomplete after", "Duplicate-order window" and "Duplicate-order hard block" accept any whole number of minutes from 0, used exactly as entered (no minimum of 5, no maximum of 1440). Incomplete checks now run every minute.
+* Incomplete-order (abandoned cart) tracking is on by default for new installs. Existing installs keep their saved setting.
+* Orders created outside the checkout (for example by landing-page plugins) or paid later now close their tracked checkout as converted or recovered, instead of being reported as incomplete.
 
 = 0.2.4 =
 * Disconnecting is local-only again: the plugin no longer deletes the connection in Adoology. The channel stays in the Adoology panel, where it can be removed or reconnected later; disconnecting here only stops this store from sending data.
