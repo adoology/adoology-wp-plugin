@@ -33,11 +33,10 @@ This plugin connects to the Adoology service (https://adoology.com), using https
 
 Data is sent under these conditions:
 
-* When a merchant selects Connect Store, the plugin sends the store name, store URL, WooCommerce REST API URL, timezone, currency, weight unit, plugin version, and synchronization settings. API requests use the saved workspace API key for authentication.
-* After the merchant approves WooCommerce's authorization screen, WooCommerce sends read/write API credentials and signed connection state to Adoology. Adoology uses that authorized access to import products, variations, inventory, customers, and orders, including customer names, contact details, billing/shipping addresses, purchased items, totals, and order status. Backend-managed WooCommerce webhooks deliver changes in these records to Adoology.
-* Connection checks run when requested and hourly while connected. Viewing the Sync page requests recent sync runs; selecting Sync Products Now requests a product import. These calls send the connection identifier and authentication headers.
+* When a merchant selects Connect Store, the plugin lists the workspace's channel connections (a read-only request authenticated with the saved workspace API key) and looks for the one whose store URL matches this site. Nothing is created in Adoology. The store's WooCommerce access is set up from the Adoology panel, where Adoology imports products, variations, inventory, customers, and orders, including customer names, contact details, billing/shipping addresses, purchased items, totals, and order status.
+* Connection checks run hourly while connected. Viewing the Sync page requests recent sync runs; selecting Sync Products Now requests a product import. These calls send the connection identifier and authentication headers.
 * Disconnecting or uninstalling deletes the Adoology WooCommerce webhooks and API keys from this store, so no further store data is sent to Adoology. Data already delivered stays in the Adoology workspace until it is deleted there.
-* Incomplete-order tracking is disabled by default. When enabled by the merchant, checkout activity queues events containing browser/checkout/session identifiers, available customer name, phone, email and address, product/variation identifiers, quantities, amounts, currency, landing page, form stage, timestamps, lifecycle status, and associated order identifiers. Events are delivered to the connected workspace by background jobs, including retries after failed delivery.
+* Incomplete-order tracking is enabled by default on new installs (existing installs keep their saved setting) and can be turned off under Adoology > Settings. While enabled and the store is connected, checkout activity queues events containing browser/checkout/session identifiers, available customer name, phone, email and address, product/variation identifiers, quantities, amounts, currency, landing page, form stage, timestamps, lifecycle status, and associated order identifiers. Events are delivered to the connected workspace by background jobs, including retries after failed delivery.
 * The workspace blocklist is enabled by default. Every five minutes, and when Adoology signals a change, the plugin downloads hashed blocked values (no raw phone numbers or IP addresses). When a checkout is refused because of it, the plugin queues an event with the matched block identifiers and types, the visitor's IP address and browser, and anonymous/session identifiers.
 * A first-party cookie, adoology_device_id, holds a random device identifier (also kept in the browser's localStorage). It is saved on new orders and compared with the blocklist.
 * Fraud protection is enabled by default. When an order is assessed, or an order-form submission is blocked, the plugin queues risk events containing order or product identifiers, risk score, action, and risk signals. These events can be delivered even when incomplete-order tracking is disabled.
@@ -51,9 +50,9 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 
 1. Install and activate WooCommerce 8.0 or newer.
 2. Upload and activate the complete plugin ZIP, including its vendor directory.
-3. Save your Adoology workspace API key and select Connect Store.
+3. Add this store in Adoology, then save your Adoology workspace API key and select Connect Store.
 4. Approve WooCommerce API access and configure synchronization.
-5. Review the store privacy policy and obtain any required consent before enabling incomplete-order tracking.
+5. Incomplete-order tracking is on by default: review the store privacy policy and obtain any required consent, or turn tracking off under Adoology > Settings.
 
 == Changelog ==
 

@@ -123,9 +123,11 @@ final class Plugin
         if (!wp_next_scheduled(Events::CLEANUP_HOOK)) {
             wp_schedule_event(time() + DAY_IN_SECONDS, 'daily', Events::CLEANUP_HOOK);
         }
-        if (wp_get_schedule(IncompleteOrders::LIFECYCLE_HOOK) !== 'adoology_five_minutes') {
+        // Runs every minute so short "mark incomplete after" values (0, 1,
+        // 2 minutes...) are honoured close to the configured time.
+        if (wp_get_schedule(IncompleteOrders::LIFECYCLE_HOOK) !== 'adoology_every_minute') {
             Scheduler::unschedule_hook(IncompleteOrders::LIFECYCLE_HOOK);
-            wp_schedule_event(time() + 5 * MINUTE_IN_SECONDS, 'adoology_five_minutes', IncompleteOrders::LIFECYCLE_HOOK);
+            wp_schedule_event(time() + MINUTE_IN_SECONDS, 'adoology_every_minute', IncompleteOrders::LIFECYCLE_HOOK);
         }
     }
 
@@ -137,6 +139,10 @@ final class Plugin
      */
     public static function cron_schedules($schedules)
     {
+        $schedules['adoology_every_minute'] = [
+            'interval' => MINUTE_IN_SECONDS,
+            'display' => __('Every minute', 'adoology-for-woocommerce'),
+        ];
         $schedules['adoology_five_minutes'] = [
             'interval' => 5 * MINUTE_IN_SECONDS,
             'display' => __('Every five minutes', 'adoology-for-woocommerce'),
