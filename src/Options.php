@@ -147,6 +147,8 @@ class Options
             'adoology_lifecycle_continuation_state',
             'adoology_inbound_secret',
             'adoology_stock_subscription_state',
+            'adoology_plugin_release',
+            'adoology_reported_plugin_version',
         ];
     }
 }

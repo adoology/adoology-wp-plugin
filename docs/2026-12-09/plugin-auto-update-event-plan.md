@@ -51,12 +51,24 @@ Plan + Task একটাই merged page (আলাদা Task entry নয়)�
 
 Owner-এর model অনুযায়ী plugin-এ polling updater থাকবে না। কিন্তু Adoology-র event receive করার জন্য plugin-এ একটা ছোট receiver অংশ লাগবেই:
 
-- [ ] Event receive করার endpoint — signed event verify করে নেবে
-- [ ] Event পেলে WordPress-এর update transient-এ update-টা বসানো, যাতে Plugins screen-এ native "Update available" দেখায় আর Update Now / auto-update — দুটোই WordPress নিজে করে
-- [ ] Download WordPress নিজেই করবে Release zip URL থেকে — plugin নিজে file replace করবে না
-- [ ] Update-এর পর Adoology-কে নতুন version জানানো (Section 3, ধাপ 6)
+- [x] Event receive করার endpoint — signed event verify করে নেবে
+- [x] Event পেলে WordPress-এর update transient-এ update-টা বসানো, যাতে Plugins screen-এ native "Update available" দেখায় আর Update Now / auto-update — দুটোই WordPress নিজে করে
+- [x] Download WordPress নিজেই করবে Release zip URL থেকে — plugin নিজে file replace করবে না
+- [x] Update-এর পর Adoology-কে নতুন version জানানো (Section 3, ধাপ 6)
 
 > খোলা যাচাই: কোনো সাইট event চলার সময় offline থাকলে বা event miss করলে, সেই সাইট update-টা কিভাবে পাবে — শুধু retry-তেই হবে, নাকি সাইট Adoology-র সাথে পরের sync-এ latest version-টাও দেখে নেবে? Owner-এর model বদলানো ছাড়া এই safety-টা ঠিক করতে হবে। (Sync-এর সময় version check polling updater নয় — existing sync-এর সাথে piggyback হলে সেটা আলাদা; report-এ পরিষ্কার করে লিখবে কোনটা করা হলো।)
+
+### Section 6 implementation notes (branch feature/plugin-update-event-receiver, 2026-12-09)
+
+Code-complete with unit tests. The section 8 browser checks on wp.test are still the owner's job.
+
+- Receiver: `POST /wp-json/adoology/v1/plugin-update`. The `X-Adoology-Signature` header carries hex HMAC-SHA256 of the raw body, keyed with the connection's webhook secret. This is the same scheme as `/blocklist-sync` and `/revoke-key`, now shared in `src/SignedRequest.php`. The body's `connection_id` must match this site, and `timestamp` must be within 300 s. Unsigned, invalid or stale events get 401. A signed event with bad release fields gets 422, and a wrong event name gets 400.
+- Payload: `event` = `plugin_updated`, `connection_id`, `timestamp`, `latest_version`, `download_url`, `checksum_sha256`, `requires_wp`, `requires_php`, `changelog`. `download_url` must be exactly `https://github.com/adoology/adoology-wp-plugin/releases/download/v{version}/adoology-for-woocommerce-{version}.zip`.
+- WordPress integration: the plugin header has `Update URI: https://adoology.com/adoology-for-woocommerce`. The `update_plugins_adoology.com` filter feeds every WordPress update check. When an event arrives, the stored `update_plugins` transient is patched at once. The update is offered only if it is newer than the running version and `requires_wp` / `requires_php` pass. WordPress itself does the download and install, through Update Now or auto-update.
+- Checksum: on WordPress 6.4+ (`pre_unzip_file` filter), the downloaded ZIP's SHA-256 is checked before unpacking, and a mismatch aborts the install. On 6.2–6.3 there is no hook for this, so the HTTPS download is installed without the check. The release workflow now also publishes `adoology-for-woocommerce-{version}.zip.sha256`.
+- Version report: `POST /v1/channel-connections/{id}/plugin-version` with `{plugin_version, previous_version, wp_version, php_version}`. It runs once in the background after the first admin load of a new version. If it fails, the existing hourly connection health check retries it.
+- Missed events: the existing hourly health check (`GET /v1/channel-connections/{id}`) accepts `meta.plugin_release = {payload: "<raw signed event JSON>", signature: "<hex>"}`. The same verifier applies it. No new polling loop or cron was added. This needs the backend to include that field.
+- Open: Plugin Check reports `plugin_updater_detected` (ERROR) for the `Update URI` header. Any self-hosted update path is not allowed in plugins hosted on WordPress.org, so a WordPress.org build would need this receiver removed.
 
 ## 7. একবারের Bootstrap
 

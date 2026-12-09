@@ -70,7 +70,7 @@ function adoology_uninstall_site()
         }
     }
 
-    foreach (['adoology_connection_health_check', 'adoology_webhook_retry', 'adoology_process_events', 'adoology_cleanup_events', 'adoology_incomplete_order_lifecycle', 'adoology_complete_checkout', 'adoology_blocklist_refresh'] as $hook) {
+    foreach (['adoology_connection_health_check', 'adoology_webhook_retry', 'adoology_process_events', 'adoology_cleanup_events', 'adoology_incomplete_order_lifecycle', 'adoology_complete_checkout', 'adoology_blocklist_refresh', 'adoology_report_plugin_version'] as $hook) {
         if (class_exists(Scheduler::class)) {
             Scheduler::unschedule_hook($hook);
         } else {
@@ -131,6 +131,8 @@ function adoology_uninstall_site()
         'adoology_pending_revoke_created_at',
         'adoology_events_continuation_state',
         'adoology_lifecycle_continuation_state',
+        'adoology_plugin_release',
+        'adoology_reported_plugin_version',
     ];
 
     foreach ($options as $option) {
