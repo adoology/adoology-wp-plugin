@@ -35,13 +35,29 @@ class Blocklist
     }
 
     /**
+     * Whether the Adoology API serves the store blocklist yet.
+     *
+     * Off until the backend ships /v1/blocklist/store-copy. Turn it on with
+     * the ADOOLOGY_BLOCKLIST_AVAILABLE constant or the
+     * adoology_blocklist_available filter.
+     *
+     * @return bool
+     */
+    public static function available()
+    {
+        $default = defined('ADOOLOGY_BLOCKLIST_AVAILABLE') && ADOOLOGY_BLOCKLIST_AVAILABLE;
+
+        return (bool) apply_filters('adoology_blocklist_available', $default);
+    }
+
+    /**
      * Whether blocklist checks run at checkout.
      *
      * @return bool
      */
     public static function enabled()
     {
-        return Options::get('adoology_blocklist_enabled', 'yes') === 'yes';
+        return self::available() && Options::get('adoology_blocklist_enabled', 'yes') === 'yes';
     }
 
     /**
@@ -51,7 +67,7 @@ class Blocklist
      */
     public static function refresh()
     {
-        if (!Connection::is_connected()) {
+        if (!self::available() || !Connection::is_connected()) {
             return true;
         }
         $response = ApiClient::request('GET', '/blocklist/store-copy', null, '', 1, 10);

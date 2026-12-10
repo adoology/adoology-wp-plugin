@@ -111,7 +111,7 @@ class ApiClient
             return new WP_Error('adoology_invalid_method', __('Unsupported Adoology API method.', 'adoology-for-woocommerce'));
         }
 
-        if (!is_string($path) || !preg_match('#^/[A-Za-z0-9_/%.-]*$#D', $path) || strpos($path, '..') !== false) {
+        if (!is_string($path) || !preg_match('#^/[A-Za-z0-9_/%.-]*(?:\?page=[1-9][0-9]{0,3})?$#D', $path) || strpos($path, '..') !== false) {
             return new WP_Error('adoology_invalid_path', __('Invalid Adoology API path.', 'adoology-for-woocommerce'));
         }
 
@@ -233,15 +233,16 @@ class ApiClient
     }
 
     /**
-     * Create a channel connection.
+     * List the workspace's channel connections, one page (newest first).
      *
-     * @param  array  $payload  Connection payload.
-     * @param  string  $idempotency_key  Stable key.
+     * @param  int  $page  Page number, from 1.
      * @return array|WP_Error
      */
-    public static function create_connection($payload, $idempotency_key)
+    public static function list_connections($page = 1)
     {
-        return self::request('POST', '/channel-connections', $payload, $idempotency_key);
+        $page = max(1, min(9999, (int) $page));
+
+        return self::request('GET', '/channel-connections' . ($page > 1 ? '?page=' . $page : ''), null, '', 1, 10);
     }
 
     /**
@@ -293,7 +294,7 @@ class ApiClient
      */
     public static function get_sync_runs($connection_id)
     {
-        return self::request('GET', '/channel-connections/' . rawurlencode((string) $connection_id) . '/sync-runs');
+        return self::request('GET', '/channel-connections/' . rawurlencode((string) $connection_id) . '/sync-runs', null, '', 1, 10);
     }
 
     /**

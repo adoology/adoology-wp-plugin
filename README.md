@@ -37,7 +37,7 @@ Current plugin version: `0.1.10`
 - Catalog, variation, customer, order, and inventory synchronization through the Adoology API.
 - Manual product synchronization and recent sync-run visibility.
 - Durable encrypted event outbox with leases, retries, and dead-letter status.
-- Opt-in incomplete checkout tracking for classic and block checkout.
+- Incomplete checkout (abandoned cart) tracking for classic and block checkout, on by default.
 - Incomplete-order lifecycle: `started`, `incomplete`, `converted`, `recovered`, and `expired`.
 - Local fraud scoring for classic checkout, Checkout Blocks, and Adoology order forms.
 - Cart-independent order form available as a shortcode and dynamic block.
@@ -93,24 +93,13 @@ The plugin and Adoology backend divide responsibilities:
 
 ### Connection sequence
 
-1. Merchant saves the Adoology API origin and a `dc_` workspace API key.
-2. Plugin sends store metadata to `POST /v1/channel-connections`.
-3. Backend creates a connecting WooCommerce channel and returns:
-   - `data.id`: channel connection ULID.
-   - `meta.redirect_uri`: WooCommerce authorization URL.
-   - `meta.webhook_secret`: one-time connection secret.
-4. Plugin validates the authorization URL, store host, scope, callback host, and signed state before redirecting.
-5. Merchant approves read/write access on WooCommerce's native authorization screen.
-6. WooCommerce posts `key_id`, consumer key, consumer secret, permissions, and signed state to `POST /woocommerce/callback` on the backend.
-7. Backend verifies the HMAC state, stores credentials, and queues provisioning on `channel-sync`.
-8. Backend verifies WooCommerce, provisions native webhooks, and starts initial synchronization.
-9. Plugin reads status and sync runs from the backend.
+1. The WooCommerce store is added in the Adoology panel. Adoology owns its WooCommerce API access, webhooks and synchronization.
+2. Merchant saves the Adoology API origin and a `dc_` workspace API key in the plugin.
+3. Merchant selects **Connect Store**. The plugin pages through `GET /v1/channel-connections` and looks for a `woocommerce` connection whose `base_url` matches this site's URL (host, port and path; scheme and trailing slash ignored). An `active` match wins, otherwise the newest; connections being deleted are skipped.
+4. When a match is found, the plugin saves its ID and status, and the store counts as connected. When none is found, nothing changes and the merchant is asked to add the store in Adoology first.
+5. Plugin reads status (hourly) and sync runs from the backend.
 
-The authorization state format is:
-
-```text
-{connection_ulid}.{hmac_sha256(connection_ulid, webhook_secret)}
-```
+The plugin never creates a channel connection: no `POST /v1/channel-connections` is sent. Because the lookup does not return a webhook secret, signed pushes from Adoology (blocklist change notices, key revocation) cannot be verified for connections found this way; the blocklist is still refreshed every five minutes.
 
 Plugin and backend releases that implement this contract must be deployed together.
 
@@ -192,11 +181,9 @@ Copy `meta.plaintext_key` from the response. Plaintext is returned only when the
 2. Enter the API origin, normally `https://api.adoology.com`.
 3. Enter the workspace API key beginning with `dc_`.
 4. Select **Save Credentials**.
-5. Select **Connect Store**.
-6. Sign in as a WooCommerce manager if requested.
-7. Review and approve read/write access.
-8. After returning from authorization, open **Adoology > Connection** and select **Test Connection**.
-9. Open **Adoology > Sync** to inspect recent runs or start a product sync.
+5. Make sure this store is already added in the Adoology panel with this site's URL.
+6. Select **Connect Store**. The plugin finds the store's connection in Adoology and shows it as connected.
+7. Open **Adoology > Sync** to inspect recent runs or start a product sync.
 
 The API key is encrypted before storage and is never rendered back into HTML. Leaving the key field blank preserves the stored value.
 
@@ -209,7 +196,7 @@ All pages require `manage_woocommerce`.
 | Page | Purpose |
 | --- | --- |
 | Dashboard | Connection state, queue counts, incomplete/recovered orders, flagged orders, API errors, and latest sync time |
-| Connection | API URL, workspace key, connection status, connection test, and disconnect action |
+| Connection | API URL, workspace key, connection status, and disconnect action |
 | Sync | Manual product synchronization and recent backend sync runs |
 | Incomplete Orders | Latest 100 tracked checkout records and lifecycle state |
 | Fraud Protection | Latest 50 orders at or above the flag threshold |
@@ -230,12 +217,13 @@ Default values are installed when the plugin activates.
 | Setting | Option | Default | Admin range or behavior |
 | --- | --- | --- | --- |
 | API URL | `adoology_api_base_url` | `https://api.adoology.com` | Public HTTPS origin; no `/v1` suffix |
-| Incomplete-order tracking | `adoology_tracking_enabled` | Disabled | Enable after configuring required privacy notice and consent |
-| Mark incomplete after | `adoology_incomplete_timeout_minutes` | 30 minutes | 5 to 1,440 minutes |
+| Incomplete-order tracking | `adoology_tracking_enabled` | Enabled on new installs | Existing installs keep their saved choice; update the privacy notice and collect any required consent |
+| Mark incomplete after | `adoology_incomplete_timeout_minutes` | 30 minutes | Any whole number from 0, used exactly as minutes (0 = next lifecycle run) |
 | Incomplete data expiry | `adoology_incomplete_expire_days` | 7 days | 1 to 90 days |
 | Fraud protection | `adoology_fraud_enabled` | Enabled | Covers classic, Store API, and order-form flows |
 | Attempts per 10 minutes | `adoology_fraud_rate_limit` | 5 | 2 to 100 |
-| Duplicate-order window | `adoology_duplicate_window_minutes` | 60 minutes | 5 to 1,440 minutes |
+| Duplicate-order window | `adoology_duplicate_window_minutes` | 60 minutes | Any whole number from 0; 0 disables |
+| Duplicate-order hard block | `adoology_duplicate_block_minutes` | 5 minutes | Any whole number from 0; 0 disables |
 | Flag threshold | `adoology_fraud_flag_threshold` | 30 | 1 to 100 |
 | Hold threshold | `adoology_fraud_hold_threshold` | 60 | 1 to 100; normalized to at least flag threshold |
 | Block threshold | `adoology_fraud_block_threshold` | 90 | 1 to 100; normalized to at least hold threshold |
@@ -277,7 +265,7 @@ The backend queue worker must consume `channel-sync`; otherwise connections rema
 
 ## Incomplete-order tracking
 
-Incomplete-order tracking is disabled by default. After a merchant enables it, the plugin tracks classic checkout, WooCommerce Checkout Blocks, and the Adoology order form.
+Incomplete-order tracking is enabled by default on new installs (existing installs keep their saved setting). While enabled, the plugin tracks classic checkout, WooCommerce Checkout Blocks, and the Adoology order form.
 
 ### Lifecycle
 
@@ -291,7 +279,9 @@ Incomplete-order tracking is disabled by default. After a merchant enables it, t
 | `recovered` | Order completed after becoming incomplete |
 | `expired` | Retention deadline passed without conversion |
 
-Stale `submitting` claims are released after 15 minutes. Lifecycle processing runs hourly, so transitions can occur after the exact configured timeout rather than precisely at it.
+Stale `submitting` claims are released after 15 minutes. Lifecycle processing runs every minute (WP-Cron or Action Scheduler, so it depends on site traffic or a real cron), so a checkout becomes incomplete within about a minute after the configured timeout.
+
+A checkout is closed as `converted` or `recovered` when its order is placed: on checkout payment success, when an order bound to the checkout is created in a placed status (`processing`, `on-hold`, `completed`) outside checkout, for example by a landing-page plugin, or when a bound order later moves to one of those statuses. Each order closes its checkout once, so no duplicate terminal event is sent.
 
 ### Captured data
 
@@ -440,7 +430,7 @@ At least one WooCommerce payment gateway must be enabled. Actual gateway availab
 | `adoology_connection_health_check` | Hourly | Refresh backend connection state and remove expired revocation material |
 | `adoology_process_events` | Every five minutes plus immediate single actions | Deliver queued storefront events |
 | `adoology_cleanup_events` | Daily | Purge expired outbox data |
-| `adoology_incomplete_order_lifecycle` | Hourly | Mark incomplete, recovered, and expired checkout states |
+| `adoology_incomplete_order_lifecycle` | Every minute | Mark incomplete and expired checkout states, purge old rows |
 
 Single event-delivery actions use WooCommerce Action Scheduler when available and initialized, with WP-Cron fallback.
 
@@ -486,69 +476,13 @@ Do not disable WP-Cron unless another runner is active.
 - Write requests carry idempotency keys.
 - Only transport failures, HTTP 429, and HTTP 5xx responses are retried, with bounded delays.
 
-### WooCommerce authorization
-
-- Plugin accepts only its own store's canonical `/wc-auth/v1/authorize` URL.
-- Required scope is exactly `read_write`.
-- Callback origin must match the configured Adoology API origin.
-- State uses HMAC-SHA256 over the connection ULID.
-- Backend accepts the callback once while the connection is in `connecting` state.
-
-### Local endpoints
-
-- Checkout capture requires same-origin `Origin` or `Referer` and a short-lived signed token.
-- Capture routes are rate limited.
-- Order forms require WordPress nonces and signed delivery configuration.
-- Admin actions require `manage_woocommerce` and action-specific nonces.
-- Key revocation requires a timestamped backend HMAC and exact key ID plus consumer-key hash.
-
-### Logging
-
-Tokens, secrets, signatures, API keys, bearer credentials, and Woo consumer credentials are redacted before WooCommerce logging.
-
-## Privacy and data retention
-
-Incomplete-order tracking is disabled by default. Merchants must update their privacy policy and obtain any required consent before enabling it.
-
-The plugin adds suggested text under WordPress's privacy-policy guide and registers:
-
-- Personal-data exporter: **Adoology incomplete orders**.
-- Personal-data eraser: **Adoology incomplete orders**.
-
-The local eraser deletes matching encrypted checkout rows and locally queued events identified by email. Data already delivered to the Adoology workspace must be erased from Adoology separately.
-
-### Retention behavior
-
-- Active incomplete rows expire after the configured number of days.
-- Expired rows are deleted with all checkout identifiers and metadata.
-- Converted and recovered rows are deleted after the configured retention interval.
-- Unsent and failed event rows older than the configured incomplete-data retention are deleted.
-- Sent event rows are deleted after seven days.
-- Failed event payloads older than 30 days are blanked; normal cleanup usually deletes them earlier when retention is shorter.
-
-When tracking is disabled, order-form submission still stores the minimum local lifecycle record needed for idempotency and order correlation, but customer snapshot data is not retained and checkout lifecycle events are not emitted.
-
-## REST endpoints
-
-Routes are registered under the store's WordPress REST API.
-
-| Method | Route | Caller | Protection |
-| --- | --- | --- | --- |
-| POST | `/wp-json/adoology/v1/checkout-token` | Storefront browser | Same-origin check, rate limit, no-store response |
-| POST | `/wp-json/adoology/v1/checkout` | Storefront browser | Tracking enabled, same-origin check, rate limit, signed capture token |
-| POST | `/wp-json/adoology/v1/revoke-key` | Adoology backend | HMAC signature, connection match, five-minute timestamp window, key ID and consumer hash |
-
-These routes are internal integration contracts. They are not intended for direct merchant use.
-
 ### Backend API routes used by the plugin
 
 The plugin automatically prefixes these paths with `/v1`:
 
 ```text
-POST   /channel-connections
+GET    /channel-connections
 GET    /channel-connections/{connection}
-PATCH  /channel-connections/{connection}
-DELETE /channel-connections/{connection}
 POST   /channel-connections/{connection}/sync-products
 GET    /channel-connections/{connection}/sync-runs
 POST   /events
@@ -728,7 +662,7 @@ Set backend `APP_FRONTEND_URL` to the deployed Adoology application. Authorizati
 {APP_FRONTEND_URL}/channels/{connection_id}
 ```
 
-The backend callback may still have succeeded; use **Test Connection** in WordPress to confirm.
+The backend callback may still have succeeded; check the connection status on **Adoology > Connection** in WordPress (refreshed hourly).
 
 ## Development
 

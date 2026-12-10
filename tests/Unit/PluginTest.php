@@ -27,6 +27,7 @@ class PluginTest extends TestCase
 
         $this->assertArrayHasKey('adoology_five_minutes', $schedules);
         $this->assertSame(300, $schedules['adoology_five_minutes']['interval']);
+        $this->assertSame(60, $schedules['adoology_every_minute']['interval']);
     }
 
     /**
@@ -59,7 +60,8 @@ class PluginTest extends TestCase
         Plugin::ensure_schedules();
 
         $this->assertGreaterThan(time(), $scheduled['timestamp']);
-        $this->assertSame('adoology_five_minutes', $scheduled['recurrence']);
+        // Every minute, so a 1-minute "mark incomplete after" is honoured.
+        $this->assertSame('adoology_every_minute', $scheduled['recurrence']);
         $this->assertSame('adoology_incomplete_order_lifecycle', $scheduled['hook']);
     }
 

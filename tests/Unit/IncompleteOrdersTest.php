@@ -566,10 +566,13 @@ class IncompleteOrdersTest extends TestCase
         };
     }
 
-    private function order_with_meta($meta, &$written)
+    private function order_with_meta($meta, &$written, $status = 'pending', $id = 501)
     {
         $written = [];
         $order = Mockery::mock(WC_Order::class);
+        // A new checkout order is still pending payment: binding only.
+        $order->shouldReceive('get_status')->andReturn($status);
+        $order->shouldReceive('get_id')->andReturn($id);
         $order->shouldReceive('get_meta')->andReturnUsing(static fn ($key) => $meta[$key] ?? '');
         $order->shouldReceive('update_meta_data')->andReturnUsing(function ($key, $value) use (&$written) {
             $written[$key] = $value;

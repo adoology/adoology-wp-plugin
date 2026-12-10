@@ -16,6 +16,9 @@ class Connection
 {
     const HEALTH_HOOK = 'adoology_connection_health_check';
 
+    /** Most list pages read while looking for this store (25 per page). */
+    const LIST_MAX_PAGES = 40;
+
     const KEY_DESCRIPTION = 'Adoology Connector';
 
     const KEY_DESCRIPTION_PREFIX = 'Adoology Connector ';
@@ -87,9 +90,16 @@ class Connection
     }
 
     /**
-     * Create a backend channel and return its Woo authorization URL.
+     * Connect this store by finding its existing channel in Adoology.
      *
-     * @return string|true|WP_Error Authorization URL, true when already created, or error.
+     * Read-only: lists the workspace's channel connections with
+     * GET /v1/channel-connections and looks for the WooCommerce connection
+     * whose store URL is this site's URL. When one is found, this store is
+     * connected to it (its ID and status are saved locally). Nothing is
+     * ever created in Adoology: no POST is sent. The channel itself is
+     * added and managed in the Adoology panel.
+     *
+     * @return true|WP_Error
      */
     public static function connect()
     {
@@ -105,88 +115,118 @@ class Connection
             return self::fail(new WP_Error('adoology_no_token', __('Save a valid Adoology workspace API key before connecting.', 'adoology-for-woocommerce')));
         }
 
-        $local_connection_id = self::connection_id();
-        $local_secret = $local_connection_id !== '' ? Crypto::get_secret('adoology_webhook_secret') : '';
-        if ($local_connection_id !== '' && !is_wp_error($local_secret) && preg_match('/^[a-f0-9]{64}$/Di', $local_secret)) {
-            $refreshed = self::refresh_status();
-            if (is_wp_error($refreshed)) {
-                return $refreshed;
-            }
-
-            $connection_state = Options::get('adoology_connection_state', []);
-            if (!is_array($connection_state) || ($connection_state['status'] ?? '') !== 'connecting') {
-                return true;
-            }
+        $site_url = self::site_url();
+        $connection = self::find_site_connection($site_url);
+        if (is_wp_error($connection)) {
+            return self::fail($connection);
+        }
+        if ($connection === null) {
+            return self::fail(new WP_Error('adoology_connection_not_found', sprintf(
+                /* translators: %s: this store's URL. */
+                __('No WooCommerce connection for %s was found in this Adoology workspace. Add this store in Adoology first, then click Connect Store again.', 'adoology-for-woocommerce'),
+                $site_url
+            )));
         }
 
-        $idempotency = Options::get('adoology_create_idempotency_key', []);
-        $idempotency_key = is_array($idempotency) && isset($idempotency['key'], $idempotency['created_at']) &&
-            time() - (int) $idempotency['created_at'] < 9 * MINUTE_IN_SECONDS
-            ? (string) $idempotency['key']
-            : '';
-        if ($idempotency_key === '') {
-            $idempotency_key = ApiClient::new_idempotency_key();
-            Options::update('adoology_create_idempotency_key', [
-                'key' => $idempotency_key,
-                'created_at' => time(),
-            ]);
+        $connection_id = (string) $connection['id'];
+        $previous_id = self::connection_id();
+        if ($previous_id !== '' && !hash_equals(strtoupper($previous_id), strtoupper($connection_id))) {
+            // A secret saved for another connection must not sign for this one.
+            Options::delete('adoology_webhook_secret');
         }
-
-        $created = ApiClient::create_connection(self::creation_payload(), $idempotency_key);
-        if (is_wp_error($created)) {
-            return self::fail($created);
-        }
-
-        $connection_id = isset($created['data']['id']) ? (string) $created['data']['id'] : '';
-        $redirect_url = isset($created['meta']['redirect_uri']) ? (string) $created['meta']['redirect_uri'] : '';
-        $webhook_secret = isset($created['meta']['webhook_secret']) ? (string) $created['meta']['webhook_secret'] : '';
-        $existing = isset($created['meta']['existing']) && $created['meta']['existing'] === true;
-        if (!self::is_valid_connection_id($connection_id)) {
-            return self::fail(new WP_Error('adoology_bad_connection_response', __('Adoology returned an invalid connection identifier.', 'adoology-for-woocommerce')));
-        }
-        if ($local_connection_id !== '' && !hash_equals(strtoupper($local_connection_id), strtoupper($connection_id))) {
-            return self::fail(new WP_Error('adoology_connection_mismatch', __('Adoology returned a different store connection while repairing credentials.', 'adoology-for-woocommerce')));
-        }
-
-        if ($existing && $redirect_url === '') {
-            if (!preg_match('/^[a-f0-9]{64}$/Di', $webhook_secret)) {
-                return self::fail(new WP_Error('adoology_repair_unavailable', __('Adoology could not restore the local webhook credential. Try again after updating the Adoology service.', 'adoology-for-woocommerce')));
-            }
-            $stored_secret = Crypto::set_secret('adoology_webhook_secret', $webhook_secret);
-            if (is_wp_error($stored_secret)) {
-                return self::fail($stored_secret);
-            }
-            Options::update('adoology_connection_id', $connection_id);
-            self::store_backend_state($created);
-            Options::delete('adoology_create_idempotency_key');
-            Options::delete('adoology_last_error');
-
-            return true;
-        }
-
-        if (!preg_match('/^[a-f0-9]{64}$/Di', $webhook_secret) || !self::is_safe_authorization_url($redirect_url, $connection_id, $webhook_secret)) {
-            if (!$existing) {
-                Options::delete('adoology_create_idempotency_key');
-            }
-
-            return self::fail(new WP_Error('adoology_bad_authorization_url', __('Adoology returned an invalid WooCommerce authorization URL.', 'adoology-for-woocommerce')));
-        }
-
-        $stored_secret = Crypto::set_secret('adoology_webhook_secret', $webhook_secret);
-        if (is_wp_error($stored_secret)) {
-            return self::fail($stored_secret);
-        }
-
         Options::update('adoology_connection_id', $connection_id);
-        self::store_backend_state($created, 'connecting');
+        self::store_backend_state(['data' => $connection]);
         Options::delete('adoology_create_idempotency_key');
         Options::delete('adoology_last_error');
 
-        return $redirect_url;
+        return true;
     }
 
     /**
-     * Remove backend channel and local connection state.
+     * This store's URL as Adoology records it.
+     *
+     * @return string
+     */
+    public static function site_url()
+    {
+        return untrailingslashit(home_url('/'));
+    }
+
+    /**
+     * Find this site's WooCommerce connection in the workspace list.
+     *
+     * Pages through GET /v1/channel-connections. Among WooCommerce
+     * connections whose store URL matches, an active one wins; otherwise
+     * the most recent (the API lists newest first). Connections being
+     * deleted are ignored.
+     *
+     * @param  string  $site_url  This store's URL.
+     * @return array|null|WP_Error The connection resource, null when none matches, or an API error.
+     */
+    public static function find_site_connection($site_url)
+    {
+        $wanted = self::comparable_url($site_url);
+        if ($wanted === '') {
+            return new WP_Error('adoology_invalid_site_url', __('This site\'s URL could not be read.', 'adoology-for-woocommerce'));
+        }
+
+        $match = null;
+        for ($page = 1; $page <= self::LIST_MAX_PAGES; $page++) {
+            $response = ApiClient::list_connections($page);
+            if (is_wp_error($response)) {
+                return $response;
+            }
+            $items = isset($response['data']) && is_array($response['data']) ? $response['data'] : [];
+            foreach ($items as $item) {
+                if (!is_array($item) || !self::is_valid_connection_id($item['id'] ?? null)) {
+                    continue;
+                }
+                $attributes = isset($item['attributes']) && is_array($item['attributes']) ? $item['attributes'] : $item;
+                $status = is_string($attributes['status'] ?? null) ? strtolower($attributes['status']) : '';
+                if (($attributes['type'] ?? '') !== 'woocommerce' || in_array($status, ['deleting', 'deleted'], true) ||
+                    !is_string($attributes['base_url'] ?? null) || self::comparable_url($attributes['base_url']) !== $wanted) {
+                    continue;
+                }
+                if ($status === 'active') {
+                    return $item;
+                }
+                $match ??= $item;
+            }
+            if (empty($response['links']['next']) || count($items) === 0) {
+                break;
+            }
+        }
+
+        return $match;
+    }
+
+    /**
+     * Store URL reduced for comparison: host, port and path, lower-cased,
+     * without scheme or trailing slash (http and https name the same store).
+     *
+     * @param  string  $url  URL.
+     * @return string
+     */
+    private static function comparable_url($url)
+    {
+        $parts = wp_parse_url(trim((string) $url));
+        if (!is_array($parts) || empty($parts['host'])) {
+            return '';
+        }
+        $port = isset($parts['port']) ? ':' . (int) $parts['port'] : '';
+        $path = isset($parts['path']) ? rtrim((string) $parts['path'], '/') : '';
+
+        return strtolower($parts['host'] . $port . $path);
+    }
+
+    /**
+     * Remove local connection state only.
+     *
+     * The channel in Adoology is managed from the Adoology panel and is
+     * deliberately left in place: disconnecting here stops this store
+     * from sending data, nothing more. The pending-revoke material
+     * stored during disconnect still lets Adoology complete a key
+     * revocation afterwards.
      *
      * @return true|WP_Error
      */
@@ -205,14 +245,10 @@ class Connection
             Options::update('adoology_pending_revoke_created_at', time());
         }
 
-        if ($connection_id !== '') {
-            $key = (string) Options::get('adoology_disconnect_idempotency_key', '');
-            if ($key === '') {
-                $key = ApiClient::new_idempotency_key();
-                Options::update('adoology_disconnect_idempotency_key', $key);
-            }
-        }
-
+        // Local cleanup always runs: the merchant asked to stop sharing
+        // data. No request is sent to Adoology: the channel there stays
+        // exactly as it is, for the merchant to remove — or reconnect
+        // to — from the Adoology panel.
         self::cleanup_local(true);
         Options::update('adoology_connection_state', [
             'status' => 'disconnected',
@@ -270,13 +306,10 @@ class Connection
             Options::delete('adoology_pending_revoke_created_at');
         }
 
+        // Connections are found with a read-only lookup, which never hands
+        // out a webhook secret, so a missing secret is normal: just refresh
+        // the status. Cron never creates anything in Adoology.
         if (self::is_connected()) {
-            $secret = Crypto::get_secret('adoology_webhook_secret');
-            if (is_wp_error($secret) || !preg_match('/^[a-f0-9]{64}$/Di', $secret)) {
-                self::connect();
-
-                return;
-            }
             self::refresh_status();
         }
     }
@@ -327,114 +360,6 @@ class Connection
     {
         self::delete_managed_webhooks();
         self::delete_managed_api_keys();
-    }
-
-    /**
-     * Backend connection creation payload. Woo credentials are collected by wc-auth.
-     *
-     * @return array
-     */
-    private static function creation_payload()
-    {
-        $store_name = wp_specialchars_decode((string) get_bloginfo('name'), ENT_QUOTES);
-        $store_name = function_exists('mb_substr') ? mb_substr($store_name, 0, 120) : substr($store_name, 0, 120);
-
-        $payload = [
-            'type' => 'woocommerce',
-            'name' => $store_name,
-            'base_url' => untrailingslashit(home_url('/')),
-            'timezone' => function_exists('wp_timezone_string') ? wp_timezone_string() : 'UTC',
-            'presentment_currency' => get_woocommerce_currency(),
-            'capabilities' => [
-                'weight_unit' => (string) get_option('woocommerce_weight_unit', 'kg'),
-                'rest_api_url' => untrailingslashit(rest_url('wc/v3')),
-                'plugin_version' => ADOOLOGY_VERSION,
-            ],
-            'settings' => self::settings_payload(),
-        ];
-        $connection_id = self::connection_id();
-        if ($connection_id !== '') {
-            $payload['existing_connection_id'] = $connection_id;
-        }
-
-        return $payload;
-    }
-
-    /**
-     * Backend synchronization settings.
-     *
-     * @return array
-     */
-    private static function settings_payload()
-    {
-        return [
-            'product_auto_sync' => Options::get('adoology_product_auto_sync', 'yes') === 'yes',
-            'inventory_auto_sync' => Options::get('adoology_inventory_auto_sync', 'yes') === 'yes',
-            'channel_product_add_sync' => Options::get('adoology_channel_product_add_sync', 'yes') === 'yes',
-        ];
-    }
-
-    /**
-     * Accept only this store's canonical Woo authorization endpoint.
-     *
-     * @param  string  $url  Authorization URL.
-     * @param  string  $connection_id  Expected callback state.
-     * @param  string  $webhook_secret  One-time connection secret.
-     * @return bool
-     */
-    private static function is_safe_authorization_url($url, $connection_id, $webhook_secret)
-    {
-        if ($url === '' || !wp_http_validate_url($url)) {
-            return false;
-        }
-
-        $actual = wp_parse_url($url);
-        $expected = wp_parse_url(home_url('/wc-auth/v1/authorize'));
-        if (!is_array($actual) || !is_array($expected)) {
-            return false;
-        }
-
-        foreach (['scheme', 'host', 'port', 'path'] as $part) {
-            $actual_value = isset($actual[$part]) ? strtolower((string) $actual[$part]) : '';
-            $expected_value = isset($expected[$part]) ? strtolower((string) $expected[$part]) : '';
-            if (!hash_equals($expected_value, $actual_value)) {
-                return false;
-            }
-        }
-
-        if (empty($actual['query'])) {
-            return false;
-        }
-
-        parse_str((string) $actual['query'], $query);
-        $expected_state = $connection_id . '.' . hash_hmac('sha256', $connection_id, $webhook_secret);
-        if (
-            !isset($query['scope'], $query['user_id'], $query['callback_url']) ||
-            !is_string($query['scope']) || !hash_equals('read_write', $query['scope']) ||
-            !is_string($query['user_id']) || !hash_equals($expected_state, $query['user_id']) ||
-            !is_string($query['callback_url'])
-        ) {
-            return false;
-        }
-
-        $callback = wp_parse_url($query['callback_url']);
-        $api_base = wp_parse_url(ApiClient::base_url());
-        if (
-            !is_array($callback) || !is_array($api_base) || ($callback['path'] ?? '') !== '/woocommerce/callback' ||
-            isset($callback['user']) || isset($callback['pass']) || isset($callback['fragment'])
-        ) {
-            return false;
-        }
-
-        foreach (['scheme', 'host', 'port'] as $part) {
-            $callback_value = isset($callback[$part]) ? strtolower((string) $callback[$part]) : '';
-            $api_value = isset($api_base[$part]) ? strtolower((string) $api_base[$part]) : '';
-            if (!hash_equals($api_value, $callback_value)) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     /**
