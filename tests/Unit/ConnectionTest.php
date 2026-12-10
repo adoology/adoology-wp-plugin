@@ -8,11 +8,11 @@ namespace Adoology\Tests\Unit;
 
 use Adoology\Connection;
 use Adoology\Crypto;
-use Adoology\Options;
 use Adoology\Tests\TestCase;
 use Mockery;
 use ReflectionMethod;
 use stdClass;
+use WP_Error;
 
 use function Brain\Monkey\Functions\when;
 
@@ -52,13 +52,17 @@ class ConnectionTest extends TestCase
     }
 
     /**
-     * @covers ::connect
+     * Stub WordPress for connect(): the API answers GET list pages from
+     * $pages (page number => items, with a next link while more follow).
+     *
+     * @param  array<string, mixed>  $options  Options (by reference).
+     * @param  array<int, mixed>  $requests  Captured requests (by reference).
+     * @param  array<int, array<int, mixed>>  $pages  List pages.
      */
-    public function test_connect_restores_existing_backend_connection_information()
+    private function stubLookupEnvironment(array &$options, array &$requests, array $pages, int $status = 200)
     {
-        /** @var array<string, mixed> $options */
-        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
         when('__')->returnArg();
+        when('sanitize_text_field')->returnArg();
         when('wp_salt')->justReturn('test-auth-secret');
         when('get_current_blog_id')->justReturn(1);
         when('get_option')->alias(function ($name, $default = false) use (&$options) {
@@ -83,70 +87,145 @@ class ConnectionTest extends TestCase
         when('wp_http_validate_url')->alias(fn ($url) => filter_var($url, FILTER_VALIDATE_URL) ? $url : false);
         when('wp_parse_url')->alias(fn ($url, $component = -1) => parse_url($url, $component));
         when('esc_url_raw')->returnArg();
-        when('wp_generate_uuid4')->justReturn('12345678-1234-4234-8234-123456789abc');
-        when('get_bloginfo')->justReturn('Local Store');
-        when('wp_specialchars_decode')->returnArg();
-        when('home_url')->alias(fn ($path = '') => 'https://woo.test' . $path);
-        when('wp_timezone_string')->justReturn('UTC');
-        when('get_woocommerce_currency')->justReturn('USD');
-        when('rest_url')->alias(fn ($path = '') => 'https://woo.test/wp-json/' . $path);
-        when('wp_safe_remote_request')->alias(function ($url, $arguments) {
-            $this->assertSame('https://api.adoology.com/v1/channel-connections', $url);
-            $this->assertSame('POST', $arguments['method']);
-            $this->assertSame('01ARZ3NDEKTSV4RRFFQ69G5FAV', json_decode($arguments['body'], true)['existing_connection_id']);
+        when('home_url')->alias(fn ($path = '') => 'https://wp.test' . $path);
+        when('wp_safe_remote_request')->alias(function ($url, $arguments) use (&$requests, $pages, $status) {
+            $requests[] = ['url' => $url, 'method' => $arguments['method']];
+            parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+            $page = (int) ($query['page'] ?? 1);
+            $body = $status === 200
+                ? ['data' => $pages[$page] ?? [], 'links' => ['next' => isset($pages[$page + 1]) ? 'next' : null]]
+                : ['message' => 'Unauthenticated.'];
 
             return [
-                'response' => ['code' => 200],
+                'response' => ['code' => $status],
                 'headers' => ['content-type' => 'application/json'],
-                'body' => wp_json_encode([
-                    'data' => [
-                        'id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV',
-                        'attributes' => [
-                            'name' => 'Existing Store',
-                            'status' => 'active',
-                            'base_url' => 'https://woo.test',
-                            'timezone' => 'Asia/Dhaka',
-                            'presentment_currency' => 'BDT',
-                            'error_count' => 0,
-                        ],
-                    ],
-                    'meta' => [
-                        'existing' => true,
-                        'webhook_secret' => str_repeat('a', 64),
-                    ],
-                ]),
+                'body' => wp_json_encode($body),
             ];
         });
         when('wp_remote_retrieve_response_code')->alias(fn ($response) => $response['response']['code']);
         when('wp_remote_retrieve_body')->alias(fn ($response) => $response['body']);
         when('wp_remote_retrieve_header')->alias(fn ($response, $header) => $response['headers'][strtolower($header)] ?? '');
+    }
 
+    private static function channel($id, $base_url, $status = 'active', $type = 'woocommerce')
+    {
+        return ['type' => 'channel-connections', 'id' => $id, 'attributes' => [
+            'type' => $type, 'name' => 'Store ' . substr($id, -3), 'status' => $status, 'base_url' => $base_url,
+            'timezone' => 'Asia/Dhaka', 'presentment_currency' => 'BDT', 'error_count' => 0,
+        ]];
+    }
+
+    /**
+     * @covers ::connect
+     * @covers ::find_site_connection
+     */
+    public function test_connect_finds_this_site_with_get_only_and_marks_it_connected()
+    {
+        $options = [];
+        $requests = [];
+        $this->stubLookupEnvironment($options, $requests, [
+            1 => [
+                self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA1', 'https://other-shop.test'),
+                self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA2', 'https://wp.test', 'active', 'shopify'),
+            ],
+            2 => [
+                self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA3', 'http://WP.test/'),
+            ],
+        ]);
         $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
         $this->assertTrue(Connection::connect());
-        $this->assertSame('01ARZ3NDEKTSV4RRFFQ69G5FAV', Options::get('adoology_connection_id'));
-        $this->assertSame(str_repeat('a', 64), Crypto::get_secret('adoology_webhook_secret'));
+
         $this->assertSame([
-            'status' => 'active',
-            'checked_at' => gmdate('Y-m-d H:i:s'),
-            'name' => 'Existing Store',
-            'base_url' => 'https://woo.test',
-            'timezone' => 'Asia/Dhaka',
-            'presentment_currency' => 'BDT',
-            'error_count' => 0,
-        ], Options::get('adoology_connection_state'));
-        $this->assertArrayNotHasKey('adoology_create_idempotency_key', $options);
+            ['url' => 'https://api.adoology.com/v1/channel-connections', 'method' => 'GET'],
+            ['url' => 'https://api.adoology.com/v1/channel-connections?page=2', 'method' => 'GET'],
+        ], $requests, 'Only GET lookups; never POST /channel-connections.');
+        $this->assertTrue(Connection::is_connected());
+        $this->assertSame('01ARZ3NDEKTSV4RRFFQ69G5FA3', $options['adoology_connection_id']);
+        $this->assertSame('active', $options['adoology_connection_state']['status']);
+        $this->assertSame('Store FA3', $options['adoology_connection_state']['name']);
+        $this->assertArrayHasKey('adoology_connected_at', $options);
+        $this->assertArrayNotHasKey('adoology_last_error', $options);
+    }
+
+    /**
+     * @covers ::find_site_connection
+     */
+    public function test_lookup_prefers_active_connection_and_skips_deleting_ones()
+    {
+        $options = [];
+        $requests = [];
+        $this->stubLookupEnvironment($options, $requests, [1 => [
+            self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA1', 'https://wp.test', 'deleting'),
+            self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA2', 'https://wp.test', 'disconnected'),
+            self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA3', 'https://wp.test', 'active'),
+        ]]);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
+        $this->assertSame('01ARZ3NDEKTSV4RRFFQ69G5FA3', Connection::find_site_connection('https://wp.test')['id']);
+        $this->assertNull(Connection::find_site_connection('https://wp.test/shop'));
     }
 
     /**
      * @covers ::connect
      */
-    public function test_connect_resumes_an_interrupted_authorization()
+    public function test_connect_without_a_matching_connection_stays_disconnected()
     {
-        $connection_id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
-        $webhook_secret = str_repeat('a', 64);
-        /** @var array<string, mixed> $options */
-        $options = ['adoology_connection_id' => $connection_id];
+        $options = [];
+        $requests = [];
+        $this->stubLookupEnvironment($options, $requests, [1 => [self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA1', 'https://other-shop.test')]]);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
+        $result = Connection::connect();
+
+        $this->assertInstanceOf(WP_Error::class, $result);
+        $this->assertSame('adoology_connection_not_found', $result->get_error_code());
+        $this->assertStringContainsString('https://wp.test', $result->get_error_message());
+        $this->assertFalse(Connection::is_connected());
+        $this->assertArrayNotHasKey('adoology_connection_id', $options);
+        $this->assertSame(['GET'], array_column($requests, 'method'));
+    }
+
+    /**
+     * @covers ::connect
+     */
+    public function test_connect_with_rejected_key_stays_disconnected()
+    {
+        $options = [];
+        $requests = [];
+        $this->stubLookupEnvironment($options, $requests, [], 401);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
+        $this->assertInstanceOf(WP_Error::class, Connection::connect());
+        $this->assertFalse(Connection::is_connected());
+        $this->assertSame(['GET'], array_column($requests, 'method'));
+    }
+
+    /**
+     * @covers ::connect
+     */
+    public function test_connect_without_key_sends_nothing()
+    {
+        $options = [];
+        $requests = [];
+        $this->stubLookupEnvironment($options, $requests, []);
+
+        $this->assertSame('adoology_no_token', Connection::connect()->get_error_code());
+        $this->assertSame([], $requests);
+    }
+
+    private function stubDisconnectEnvironment(array &$options, array &$requests, int $status)
+    {
+        global $wpdb;
+
+        $wpdb = Mockery::mock(stdClass::class);
+        $wpdb->prefix = 'wp_';
+        $wpdb->shouldReceive('esc_like')->andReturnUsing(static fn ($value): string => (string) $value);
+        $wpdb->shouldReceive('prepare')->andReturnUsing(static fn (string $sql): string => $sql);
+        $wpdb->shouldReceive('get_results')->andReturn([]);
+
         when('__')->returnArg();
+        when('sanitize_text_field')->returnArg();
         when('wp_salt')->justReturn('test-auth-secret');
         when('get_current_blog_id')->justReturn(1);
         when('get_option')->alias(function ($name, $default = false) use (&$options) {
@@ -167,56 +246,60 @@ class ConnectionTest extends TestCase
 
             return true;
         });
-        when('untrailingslashit')->alias(fn ($value) => rtrim((string) $value, '/'));
         when('wp_http_validate_url')->alias(fn ($url) => filter_var($url, FILTER_VALIDATE_URL) ? $url : false);
         when('wp_parse_url')->alias(fn ($url, $component = -1) => parse_url($url, $component));
         when('esc_url_raw')->returnArg();
-        when('wp_generate_uuid4')->justReturn('12345678-1234-4234-8234-123456789abc');
-        when('get_bloginfo')->justReturn('Local Store');
-        when('wp_specialchars_decode')->returnArg();
+        when('untrailingslashit')->alias(fn ($value) => rtrim((string) $value, '/'));
         when('home_url')->alias(fn ($path = '') => 'https://woo.test' . $path);
-        when('wp_timezone_string')->justReturn('UTC');
-        when('get_woocommerce_currency')->justReturn('USD');
-        when('rest_url')->alias(fn ($path = '') => 'https://woo.test/wp-json/' . $path);
-
-        $authorization_url = 'https://woo.test/wc-auth/v1/authorize?' . http_build_query([
-            'scope' => 'read_write',
-            'user_id' => $connection_id . '.' . hash_hmac('sha256', $connection_id, $webhook_secret),
-            'callback_url' => 'https://api.adoology.com/woocommerce/callback',
-        ]);
-        $requests = 0;
-        when('wp_safe_remote_request')->alias(function ($url, $arguments) use (&$requests, $authorization_url, $connection_id, $webhook_secret) {
-            $requests++;
-            $this->assertSame('https://api.adoology.com/v1/channel-connections' . ($requests === 1 ? '/' . $connection_id : ''), $url);
-            $this->assertSame($requests === 1 ? 'GET' : 'POST', $arguments['method']);
+        when('wp_generate_uuid4')->justReturn('12345678-1234-4234-8234-123456789abc');
+        when('wp_safe_remote_request')->alias(function ($url, $arguments) use (&$requests, $status) {
+            $requests[] = ['url' => $url, 'method' => $arguments['method']];
 
             return [
-                'response' => ['code' => 200],
+                'response' => ['code' => $status],
                 'headers' => ['content-type' => 'application/json'],
-                'body' => wp_json_encode([
-                    'data' => [
-                        'id' => $connection_id,
-                        'attributes' => [
-                            'status' => 'connecting',
-                            'base_url' => 'https://woo.test',
-                        ],
-                    ],
-                    'meta' => $requests === 2 ? [
-                        'existing' => true,
-                        'webhook_secret' => $webhook_secret,
-                        'redirect_uri' => $authorization_url,
-                    ] : [],
-                ]),
+                'body' => $status === 204 ? '' : wp_json_encode(['message' => 'Server error']),
             ];
         });
         when('wp_remote_retrieve_response_code')->alias(fn ($response) => $response['response']['code']);
         when('wp_remote_retrieve_body')->alias(fn ($response) => $response['body']);
         when('wp_remote_retrieve_header')->alias(fn ($response, $header) => $response['headers'][strtolower($header)] ?? '');
+    }
 
+    /**
+     * @covers ::disconnect
+     */
+    public function test_disconnect_is_local_only_and_never_calls_the_backend()
+    {
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        $requests = [];
+        $this->stubDisconnectEnvironment($options, $requests, 403);
         $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
-        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', $webhook_secret));
-        $this->assertSame($authorization_url, Connection::connect());
-        $this->assertSame(2, $requests);
+        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
+
+        $this->assertTrue(Connection::disconnect());
+
+        $this->assertSame([], $requests);
+        $this->assertArrayNotHasKey('adoology_connection_id', $options);
+        $this->assertArrayNotHasKey('adoology_api_token', $options);
+        $this->assertSame('disconnected', $options['adoology_connection_state']['status']);
+    }
+
+    /**
+     * @covers ::health_check
+     */
+    public function test_health_check_without_webhook_secret_only_refreshes_status()
+    {
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        $requests = [];
+        $this->stubDisconnectEnvironment($options, $requests, 200);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
+        Connection::health_check();
+
+        $this->assertSame([['url' => 'https://api.adoology.com/v1/channel-connections/01ARZ3NDEKTSV4RRFFQ69G5FAV', 'method' => 'GET']], $requests);
+        $this->assertNotSame('needs_reconnect', $options['adoology_connection_state']['status'] ?? '');
+        $this->assertSame('01ARZ3NDEKTSV4RRFFQ69G5FAV', $options['adoology_connection_id']);
     }
 
     /**

@@ -56,6 +56,40 @@ class Options
     }
 
     /**
+     * Whether incomplete-order (abandoned cart) tracking is on.
+     *
+     * On by default: a fresh install stores 'yes', and a site with no
+     * stored value is treated the same way. A saved 'no' is respected.
+     *
+     * @return bool
+     */
+    public static function tracking_enabled()
+    {
+        return self::get('adoology_tracking_enabled', 'yes') === 'yes';
+    }
+
+    /**
+     * Read a minute-based setting exactly as the merchant entered it.
+     *
+     * Any whole number from 0 up is honoured as minutes; there is no
+     * plugin-imposed minimum or maximum. Only an unreadable or negative
+     * stored value falls back (to the default, or 0 when negative).
+     *
+     * @param  string  $name  Option name.
+     * @param  int  $default  Value used when the option is missing or not numeric.
+     * @return int
+     */
+    public static function minutes($name, $default)
+    {
+        $value = self::get($name, $default);
+        if (!is_numeric($value)) {
+            return max(0, (int) $default);
+        }
+
+        return max(0, (int) $value);
+    }
+
+    /**
      * Add defaults for one site.
      */
     public static function install_defaults()
@@ -65,7 +99,7 @@ class Options
             'adoology_product_auto_sync' => 'yes',
             'adoology_inventory_auto_sync' => 'yes',
             'adoology_channel_product_add_sync' => 'yes',
-            'adoology_tracking_enabled' => 'no',
+            'adoology_tracking_enabled' => 'yes',
             'adoology_incomplete_timeout_minutes' => 30,
             'adoology_incomplete_expire_days' => 7,
             'adoology_fraud_enabled' => 'yes',

@@ -43,6 +43,12 @@ class IncompleteOrders
     const COMPLETION_MAX_ATTEMPTS = 10;
 
     /**
+     * Order statuses that mean the order was really placed (paid, or
+     * accepted for later payment such as cash on delivery or bank transfer).
+     */
+    const PLACED_STATUSES = ['processing', 'completed', 'on-hold'];
+
+    /**
      * Register tracking and conversion hooks.
      */
     public static function register()
@@ -51,6 +57,7 @@ class IncompleteOrders
         add_action('wp_enqueue_scripts', [self::class, 'enqueue_checkout_tracker']);
         add_action('woocommerce_checkout_order_processed', [self::class, 'checkout_completed'], 30, 3);
         add_action('woocommerce_new_order', [self::class, 'order_created'], 20, 2);
+        add_action('woocommerce_order_status_changed', [self::class, 'order_status_changed'], 20, 4);
         add_action('woocommerce_store_api_cart_update_customer_from_request', [self::class, 'store_api_cart_updated'], 20, 2);
         add_action('woocommerce_store_api_checkout_update_order_from_request', [self::class, 'store_api_capture_identity'], 20, 2);
         add_action('woocommerce_store_api_checkout_order_processed', [self::class, 'store_api_checkout_completed'], 30, 1);
@@ -88,7 +95,7 @@ class IncompleteOrders
      */
     public static function enqueue_checkout_tracker()
     {
-        if (Options::get('adoology_tracking_enabled', 'no') !== 'yes' || !function_exists('is_checkout') || !is_checkout() || is_order_received_page()) {
+        if (!Options::tracking_enabled() || !function_exists('is_checkout') || !is_checkout() || is_order_received_page()) {
             return;
         }
 
@@ -150,7 +157,7 @@ class IncompleteOrders
             'restNonce' => wp_create_nonce('wp_rest'),
             'flow' => $flow,
             'landingPage' => $context['landing_page'],
-            'trackingEnabled' => Options::get('adoology_tracking_enabled', 'no') === 'yes',
+            'trackingEnabled' => Options::tracking_enabled(),
             'captureContext' => $checkout_context['context'] ?? '',
             'captureSignature' => $checkout_context['signature'] ?? '',
             'data' => $extra,
@@ -167,7 +174,7 @@ class IncompleteOrders
      */
     public static function capture($request)
     {
-        if (Options::get('adoology_tracking_enabled', 'no') !== 'yes') {
+        if (!Options::tracking_enabled()) {
             return new WP_Error('adoology_tracking_disabled', __('Checkout tracking is disabled.', 'adoology-for-woocommerce'), ['status' => 403]);
         }
         if (!self::is_same_origin($request)) {
@@ -235,7 +242,7 @@ class IncompleteOrders
         $encoded_context = isset($params['capture_context']) ? sanitize_text_field($params['capture_context']) : '';
         $context_signature = isset($params['capture_signature']) ? sanitize_text_field($params['capture_signature']) : '';
         $context = self::verify_capture_context($encoded_context, $context_signature);
-        $enabled = Options::get('adoology_tracking_enabled', 'no') === 'yes';
+        $enabled = Options::tracking_enabled();
         self::load_woocommerce_cart();
         if (!$enabled || !is_array($context) || !self::is_same_origin($request) || !self::allow_capture_request('token:' . self::client_ip())) {
             return new WP_Error('adoology_capture_forbidden', __('Checkout capture request was rejected.', 'adoology-for-woocommerce'), ['status' => 403]);
@@ -392,7 +399,7 @@ class IncompleteOrders
         if ($existing && in_array($existing['status'], ['converted', 'recovered', 'expired'], true)) {
             return false;
         }
-        $tracking = Options::get('adoology_tracking_enabled', 'no') === 'yes';
+        $tracking = Options::tracking_enabled();
         $previous = $existing ? self::customer_payload((string) $existing['customer_data'], $checkout_id) : [];
         $instance = (string) ($data['capture_instance'] ?? '');
         $sequence = (int) ($data['capture_sequence'] ?? 0);
@@ -571,6 +578,7 @@ class IncompleteOrders
         $bound = (string) $order->get_meta('_adoology_checkout_id', true);
         if (self::is_uuid($bound)) {
             self::backfill_identity_meta($order, $bound);
+            self::complete_placed_order($order);
 
             return;
         }
@@ -585,9 +593,64 @@ class IncompleteOrders
             }
             self::write_identity_meta($order, $checkout_id, $row);
             $order->save_meta_data();
+            self::complete_placed_order($order);
 
             return;
         }
+    }
+
+    /**
+     * Close the tracked checkout once its order reaches a placed status.
+     *
+     * Checkout payment hooks only cover the WooCommerce checkout itself.
+     * Orders created by landing-page plugins or by hand, and payments
+     * confirmed later (gateway callbacks, a merchant marking an order
+     * paid), never reach them: without this the snapshot stayed 'started',
+     * was later reported as checkout.incomplete although the customer had
+     * ordered, and no checkout.converted/recovered was ever sent.
+     *
+     * @param  int  $order_id  Order ID.
+     * @param  string  $from  Previous status.
+     * @param  string  $to  New status.
+     * @param  mixed  $order  Order object, when passed by the hook.
+     */
+    public static function order_status_changed($order_id, $from, $to, $order = null)
+    {
+        if (!in_array((string) $to, self::PLACED_STATUSES, true)) {
+            return;
+        }
+        if (!$order instanceof WC_Order) {
+            $order = wc_get_order($order_id);
+        }
+        if ($order instanceof WC_Order) {
+            self::complete_placed_order($order, (string) $to);
+        }
+    }
+
+    /**
+     * Mark the order's bound checkout converted/recovered when the order is
+     * placed. Idempotent: an order whose checkout completion was already
+     * recorded, or a checkout already accepted by another order, is left
+     * alone, so no second terminal event is queued.
+     *
+     * @param  WC_Order  $order  Order.
+     * @param  string  $status  Status to judge by; defaults to the order's own.
+     */
+    private static function complete_placed_order($order, $status = '')
+    {
+        $status = $status !== '' ? $status : (string) $order->get_status();
+        if (!in_array($status, self::PLACED_STATUSES, true)) {
+            return;
+        }
+        $checkout_id = (string) $order->get_meta('_adoology_checkout_id', true);
+        if (!self::is_uuid($checkout_id) || $order->get_meta('_adoology_checkout_completion_' . $checkout_id, true)) {
+            return;
+        }
+        $accepted = self::accepted_order_id($checkout_id);
+        if ($accepted > 0 && $accepted !== (int) $order->get_id()) {
+            return;
+        }
+        self::mark_complete($checkout_id, (int) $order->get_id(), $order);
     }
 
     /**
@@ -755,7 +818,7 @@ class IncompleteOrders
     {
         global $wpdb;
 
-        if (Options::get('adoology_tracking_enabled', 'no') !== 'yes' || !$customer instanceof WC_Customer) {
+        if (!Options::tracking_enabled() || !$customer instanceof WC_Customer) {
             return;
         }
 
@@ -870,7 +933,7 @@ class IncompleteOrders
                     $wpdb->query('START TRANSACTION');
                     try {
                         $event = 'untracked';
-                        if (Options::get('adoology_tracking_enabled', 'no') === 'yes' || !empty($row['customer_data'])) {
+                        if (Options::tracking_enabled() || !empty($row['customer_data'])) {
                             $status = $row && in_array($row['status'], ['incomplete', 'submitting_recovery', 'recovered'], true) ? 'recovered' : 'converted';
                             // The completion event reports the identity stored
                             // on the row itself; proof-less recovery is not
@@ -978,7 +1041,9 @@ class IncompleteOrders
         global $wpdb;
 
         $table = Database::incomplete_table();
-        $timeout = min(1440, max(5, (int) Options::get('adoology_incomplete_timeout_minutes', 30))) * MINUTE_IN_SECONDS;
+        // The merchant's value is used exactly: 0 marks a checkout incomplete
+        // on the next lifecycle run, 1 after one idle minute, and so on.
+        $timeout = Options::minutes('adoology_incomplete_timeout_minutes', 30) * MINUTE_IN_SECONDS;
         $wpdb->query($wpdb->prepare(
             "UPDATE %i SET status = CASE WHEN status = 'submitting_recovery' THEN 'incomplete' ELSE 'started' END, updated_at = %s WHERE status IN ('submitting','submitting_recovery') AND order_id = 0 AND updated_at < %s", $table,
             gmdate('Y-m-d H:i:s'),
@@ -994,7 +1059,7 @@ class IncompleteOrders
             ), ARRAY_A);
             foreach ($rows as $row) {
                 $updated = $wpdb->update($table, ['status' => 'incomplete', 'updated_at' => gmdate('Y-m-d H:i:s')], ['id' => (int) $row['id'], 'status' => 'started']);
-                if ($updated && Options::get('adoology_tracking_enabled', 'no') === 'yes') {
+                if ($updated && Options::tracking_enabled()) {
                     Events::enqueue(
                         'checkout.incomplete',
                         self::anonymous_for_checkout($row['checkout_id']),
@@ -1017,7 +1082,7 @@ class IncompleteOrders
             ), ARRAY_A);
             foreach ($rows as $row) {
                 $updated = $wpdb->update($table, ['status' => 'expired', 'updated_at' => $now], ['id' => (int) $row['id'], 'status' => $row['status']]);
-                if ($updated && Options::get('adoology_tracking_enabled', 'no') === 'yes') {
+                if ($updated && Options::tracking_enabled()) {
                     Events::enqueue(
                         'checkout.expired',
                         self::anonymous_for_checkout($row['checkout_id']),

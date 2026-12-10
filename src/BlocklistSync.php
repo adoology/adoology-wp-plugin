@@ -22,6 +22,9 @@ class BlocklistSync
      */
     public static function register()
     {
+        if (!Blocklist::available()) {
+            return;
+        }
         add_action('rest_api_init', [self::class, 'register_routes']);
     }
 

@@ -638,6 +638,9 @@ class IncompleteOrderLifecycleTest extends TestCase
         $this->assertSame(PHP_INT_MAX, has_filter('woocommerce_checkout_no_payment_needed_redirect', [IncompleteOrders::class, 'no_payment_needed']));
         $this->assertSame(PHP_INT_MAX, has_filter('rest_request_after_callbacks', [IncompleteOrders::class, 'store_api_checkout_response']));
         $this->assertSame(10, has_action(IncompleteOrders::COMPLETION_HOOK, [IncompleteOrders::class, 'mark_complete']));
+        // Orders placed outside checkout, or paid later, still close their checkout.
+        $this->assertSame(20, has_action('woocommerce_new_order', [IncompleteOrders::class, 'order_created']));
+        $this->assertSame(20, has_action('woocommerce_order_status_changed', [IncompleteOrders::class, 'order_status_changed']));
     }
 
     /**
@@ -1252,6 +1255,172 @@ class IncompleteOrderLifecycleTest extends TestCase
             'enqueue failure after acceptance' => ['yes', 'insert:wp_adoology_events'],
             'delete failure after acceptance' => ['yes', 'delete:wp_adoology_incomplete_orders'],
         ];
+    }
+
+    /**
+     * The configured minutes are honoured exactly, 0 and 1 included.
+     *
+     * @dataProvider short_timeouts
+     */
+    public function test_mark_incomplete_after_honours_configured_minutes_exactly($minutes, $idle_seconds, $expected_status)
+    {
+        $this->options['adoology_incomplete_timeout_minutes'] = $minutes;
+        $this->assertTrue(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+        $this->set_idle_seconds($idle_seconds);
+
+        IncompleteOrders::advance_lifecycle();
+
+        $this->assertSame($expected_status, $this->row()['status']);
+        $names = array_column($this->events(), 'name');
+        $this->assertSame($expected_status === 'incomplete' ? ['checkout.started', 'checkout.incomplete'] : ['checkout.started'], $names);
+    }
+
+    public static function short_timeouts()
+    {
+        return [
+            '0 minutes, idle 1s' => [0, 1, 'incomplete'],
+            '1 minute, idle 30s' => [1, 30, 'started'],
+            '1 minute, idle 61s' => [1, 61, 'incomplete'],
+            '2 minutes, idle 90s' => [2, 90, 'started'],
+            '2 minutes, idle 121s' => [2, 121, 'incomplete'],
+            'old 5-minute floor gone: 3 minutes, idle 181s' => [3, 181, 'incomplete'],
+            'no 1440 ceiling: 2000 minutes, idle 1441 min' => [2000, 1441 * 60, 'started'],
+        ];
+    }
+
+    public function test_incomplete_event_carries_checkout_binding_contact_items_and_totals()
+    {
+        $this->options['adoology_incomplete_timeout_minutes'] = 1;
+        $this->assertTrue(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+        $this->set_idle_seconds(61);
+
+        IncompleteOrders::advance_lifecycle();
+
+        $events = $this->events();
+        $this->assertSame('checkout.incomplete', $events[1]['name']);
+        $incomplete = $events[1];
+        $this->assertSame(self::ANONYMOUS, $incomplete['anonymous_id']);
+        $this->assertSame(self::SESSION, $incomplete['session_id']);
+        $properties = $incomplete['properties'];
+        $this->assertSame(self::CHECKOUT, $properties['checkout_id']);
+        $this->assertSame('checkout', $properties['flow']);
+        $this->assertSame('+8801712345678', $properties['customer']['phone']);
+        $this->assertSame('ada@example.test', $properties['customer']['email']);
+        $this->assertSame('Ada Lovelace', $properties['customer']['name']);
+        $this->assertSame(2500, $properties['value_minor']);
+        $this->assertSame('BDT', $properties['currency']);
+        $this->assertSame([30, 40], array_column($properties['items'], 'product_id'));
+        $this->assertSame([2, 1], array_column($properties['items'], 'quantity'));
+        // The incomplete event is bound to the same checkout as started.
+        $this->assertSame($events[0]['properties']['checkout_id'], $properties['checkout_id']);
+        $this->assertSame($events[0]['session_id'], $incomplete['session_id']);
+
+        // A second lifecycle run does not send it again.
+        IncompleteOrders::advance_lifecycle();
+        $this->assertCount(2, $this->events());
+    }
+
+    public function test_full_lifecycle_started_incomplete_recovered_without_duplicates()
+    {
+        $this->options['adoology_incomplete_timeout_minutes'] = 1;
+        $this->native_identity();
+        $this->assertTrue(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+        $this->set_idle_seconds(61);
+        IncompleteOrders::advance_lifecycle();
+        $this->assertSame('incomplete', $this->row()['status']);
+
+        // Customer comes back and pays through the normal checkout.
+        $order = $this->placed_order(501, 'pending');
+        IncompleteOrders::checkout_completed(501, [], $order);
+        IncompleteOrders::payment_successful(['result' => 'success', 'redirect' => 'https://woo.test/thanks'], 501);
+
+        $events = $this->events();
+        $this->assertSame(['checkout.started', 'checkout.incomplete', 'checkout.recovered'], array_column($events, 'name'));
+        $this->assertSame(['checkout_id' => self::CHECKOUT, 'order_id' => 501, 'status' => 'recovered'], $events[2]['properties']);
+        $this->assertSame(self::ANONYMOUS, $events[2]['anonymous_id']);
+        $this->assertSame(self::SESSION, $events[2]['session_id']);
+        $this->assertNull($this->row());
+
+        // The order then moves to processing / completed: no second event.
+        IncompleteOrders::order_status_changed(501, 'pending', 'processing', $order);
+        IncompleteOrders::order_status_changed(501, 'processing', 'completed', $order);
+        IncompleteOrders::advance_lifecycle();
+        $this->assertCount(3, $this->events());
+        // A late tracker capture cannot reopen the checkout.
+        $this->assertFalse(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+        $this->assertCount(3, $this->events());
+    }
+
+    public function test_order_placed_outside_checkout_converts_instead_of_going_incomplete()
+    {
+        $this->options['adoology_incomplete_timeout_minutes'] = 1;
+        $this->native_identity();
+        $this->assertTrue(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+
+        // A landing-page plugin creates a cash-on-delivery order directly.
+        $order = $this->placed_order(601, 'processing');
+        IncompleteOrders::order_created(601, $order);
+
+        $this->assertNull($this->row());
+        $events = $this->events();
+        $this->assertSame(['checkout.started', 'checkout.converted'], array_column($events, 'name'));
+        $this->assertSame(['checkout_id' => self::CHECKOUT, 'order_id' => 601, 'status' => 'converted'], $events[1]['properties']);
+        $this->assertSame(self::SESSION, $events[1]['session_id']);
+
+        // Time passes: nothing left to mark incomplete, and no duplicates.
+        $this->set_idle_seconds(3600);
+        IncompleteOrders::advance_lifecycle();
+        IncompleteOrders::order_status_changed(601, 'processing', 'completed', $order);
+        $this->assertCount(2, $this->events());
+    }
+
+    public function test_pending_order_converts_when_payment_is_confirmed_later()
+    {
+        $this->native_identity();
+        $this->assertTrue(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+        $order = $this->placed_order(701, 'pending');
+        IncompleteOrders::order_created(701, $order);
+        $this->assertNotNull($this->row(), 'An unpaid order only binds the checkout.');
+        $this->assertSame(self::CHECKOUT, $this->metadata[701]['_adoology_checkout_id']);
+
+        IncompleteOrders::order_status_changed(701, 'pending', 'failed', $order);
+        $this->assertNotNull($this->row());
+
+        IncompleteOrders::order_status_changed(701, 'failed', 'processing', $order);
+        $this->assertNull($this->row());
+        $this->assertSame(['checkout.started', 'checkout.converted'], array_column($this->events(), 'name'));
+    }
+
+    public function test_status_change_does_not_close_checkout_accepted_by_another_order()
+    {
+        $this->native_identity();
+        $this->assertTrue(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+        $first = $this->placed_order(801, 'processing');
+        IncompleteOrders::order_created(801, $first);
+        $this->assertCount(2, $this->events());
+
+        $second = $this->placed_order(802, 'pending');
+        $this->metadata[802]['_adoology_checkout_id'] = self::CHECKOUT;
+        IncompleteOrders::order_status_changed(802, 'pending', 'processing', $second);
+
+        $this->assertCount(2, $this->events());
+        $this->assertSame(801, IncompleteOrders::accepted_order_id(self::CHECKOUT));
+    }
+
+    private function set_idle_seconds($seconds)
+    {
+        foreach (array_keys($this->db->rows[Database::incomplete_table()] ?? []) as $id) {
+            $this->db->rows[Database::incomplete_table()][$id]['last_activity_at'] = gmdate('Y-m-d H:i:s', time() - $seconds);
+        }
+    }
+
+    /** @return WC_Order&MockInterface */
+    private function placed_order($id, $status)
+    {
+        $order = $this->order($id);
+        $order->shouldReceive('get_status')->andReturnUsing(fn () => $status);
+
+        return $order;
     }
 
     private function snapshot($changes = [])

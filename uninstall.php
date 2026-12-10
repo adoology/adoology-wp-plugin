@@ -62,7 +62,7 @@ function adoology_uninstall_site()
         foreach ($keys as $key) {
             $description = (string) $key['description'];
             $managed = $description === 'Adoology Connector' ||
-                (bool) preg_match('/^Adoology Connector [0-9A-HJKMNP-TV-Z]{26}$/D', $description) ||
+                (bool) preg_match('/^Adoology Connector [0-9A-HJKMNP-TV-Z]{26}(?: - API \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\))?$/D', $description) ||
                 (bool) preg_match('/^Adoology - API \(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)$/D', $description);
             if ($managed) {
                 $wpdb->delete($key_table, ['key_id' => (int) $key['key_id'], 'description' => $description], ['%d', '%s']);

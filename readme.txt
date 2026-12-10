@@ -5,7 +5,7 @@ Requires at least: 6.2
 Requires PHP: 7.4
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.2.2
+Stable tag: 0.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -37,8 +37,10 @@ Data is sent under these conditions:
 * After the merchant approves WooCommerce's authorization screen, WooCommerce sends read/write API credentials and signed connection state to Adoology. Adoology uses that authorized access to import products, variations, inventory, customers, and orders, including customer names, contact details, billing/shipping addresses, purchased items, totals, and order status. Backend-managed WooCommerce webhooks deliver changes in these records to Adoology.
 * Connection checks run when requested and hourly while connected. Viewing the Sync page requests recent sync runs; selecting Sync Products Now requests a product import. These calls send the connection identifier and authentication headers.
 * Plugin updates: Adoology sends a signed plugin_updated event (new version number, download link, SHA-256 checksum, WordPress/PHP requirements, changelog) to this store's REST API; the hourly connection check can carry the same signed release. The plugin only accepts releases signed with the connection secret whose download link is this plugin's GitHub Release ZIP (https://github.com/adoology/adoology-wp-plugin/releases). WordPress then shows the update on the Plugins screen; WordPress itself downloads the ZIP from GitHub when the merchant selects Update Now or has auto-updates enabled. After the plugin version changes, the plugin sends Adoology the running plugin version, the previous reported version, and the WordPress and PHP versions. GitHub privacy statement: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
+* When a merchant selects Connect Store, the plugin lists the workspace's channel connections (a read-only request authenticated with the saved workspace API key) and looks for the one whose store URL matches this site. Nothing is created in Adoology. The store's WooCommerce access is set up from the Adoology panel, where Adoology imports products, variations, inventory, customers, and orders, including customer names, contact details, billing/shipping addresses, purchased items, totals, and order status.
+* Connection checks run hourly while connected. Viewing the Sync page requests recent sync runs; selecting Sync Products Now requests a product import. These calls send the connection identifier and authentication headers.
 * Disconnecting or uninstalling deletes the Adoology WooCommerce webhooks and API keys from this store, so no further store data is sent to Adoology. Data already delivered stays in the Adoology workspace until it is deleted there.
-* Incomplete-order tracking is disabled by default. When enabled by the merchant, checkout activity queues events containing browser/checkout/session identifiers, available customer name, phone, email and address, product/variation identifiers, quantities, amounts, currency, landing page, form stage, timestamps, lifecycle status, and associated order identifiers. Events are delivered to the connected workspace by background jobs, including retries after failed delivery.
+* Incomplete-order tracking is enabled by default on new installs (existing installs keep their saved setting) and can be turned off under Adoology > Settings. While enabled and the store is connected, checkout activity queues events containing browser/checkout/session identifiers, available customer name, phone, email and address, product/variation identifiers, quantities, amounts, currency, landing page, form stage, timestamps, lifecycle status, and associated order identifiers. Events are delivered to the connected workspace by background jobs, including retries after failed delivery.
 * The workspace blocklist is enabled by default. Every five minutes, and when Adoology signals a change, the plugin downloads hashed blocked values (no raw phone numbers or IP addresses). When a checkout is refused because of it, the plugin queues an event with the matched block identifiers and types, the visitor's IP address and browser, and anonymous/session identifiers.
 * A first-party cookie, adoology_device_id, holds a random device identifier (also kept in the browser's localStorage). It is saved on new orders and compared with the blocklist.
 * Fraud protection is enabled by default. When an order is assessed, or an order-form submission is blocked, the plugin queues risk events containing order or product identifiers, risk score, action, and risk signals. These events can be delivered even when incomplete-order tracking is disabled.
@@ -52,9 +54,9 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 
 1. Install and activate WooCommerce 8.0 or newer.
 2. Upload and activate the complete plugin ZIP, including its vendor directory.
-3. Save your Adoology workspace API key and select Connect Store.
+3. Add this store in Adoology, then save your Adoology workspace API key and select Connect Store.
 4. Approve WooCommerce API access and configure synchronization.
-5. Review the store privacy policy and obtain any required consent before enabling incomplete-order tracking.
+5. Incomplete-order tracking is on by default: review the store privacy policy and obtain any required consent, or turn tracking off under Adoology > Settings.
 
 == Changelog ==
 
@@ -62,6 +64,22 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 * Receive signed plugin_updated events from Adoology and offer the new release through the native WordPress Plugins screen, Update Now and auto-updates. WordPress downloads the GitHub Release ZIP; on WordPress 6.4 or newer the ZIP's SHA-256 checksum is checked before install.
 * A site that missed the event picks up the same signed release from the hourly connection check.
 * Report the running plugin version to Adoology after an install or update.
+= 0.3.0 =
+* Connect Store no longer creates a connection in Adoology. It looks up this store's existing WooCommerce connection by site URL and links to it; add the store in the Adoology panel first. If no matching connection is found, the store stays disconnected and says so.
+* The Test Connection button is removed; the connection status is refreshed hourly.
+* "Mark incomplete after", "Duplicate-order window" and "Duplicate-order hard block" accept any whole number of minutes from 0, used exactly as entered (no minimum of 5, no maximum of 1440). Incomplete checks now run every minute.
+* Incomplete-order (abandoned cart) tracking is on by default for new installs. Existing installs keep their saved setting.
+* Orders created outside the checkout (for example by landing-page plugins) or paid later now close their tracked checkout as converted or recovered, instead of being reported as incomplete.
+
+= 0.2.4 =
+* Disconnecting is local-only again: the plugin no longer deletes the connection in Adoology. The channel stays in the Adoology panel, where it can be removed or reconnected later; disconnecting here only stops this store from sending data.
+
+= 0.2.3 =
+* Disconnecting a store now also removes the connection in Adoology. If that removal fails, the store still disconnects here and says the connection could not be removed on the Adoology side.
+* A connection whose stored credential goes missing is now flagged as needing a reconnect, with a Repair Connection button, instead of a background check silently starting a new connection nobody can authorize.
+* The Sync page loads recent sync runs from a short cache and clears it when a manual sync starts, so it no longer waits on the API on every load.
+* The workspace blocklist stays off, with its settings hidden, until the Adoology API serves it, so stores no longer hit errors for a feature that is not live yet.
+* Uninstall now also removes WooCommerce API keys whose description carries the connector name with an API timestamp.
 
 = 0.2.2 =
 * Orders created outside the WooCommerce checkout (for example by landing-page plugins) now carry the tracked checkout and session identity, so Adoology updates the abandoned-cart entry for the purchase instead of opening a duplicate order entry.

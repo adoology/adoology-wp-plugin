@@ -426,7 +426,10 @@ class Fraud
         if (!function_exists('wc_get_orders')) {
             return false;
         }
-        $minutes = min(1440, max(5, (int) Options::get('adoology_duplicate_window_minutes', 60)));
+        $minutes = Options::minutes('adoology_duplicate_window_minutes', 60);
+        if ($minutes <= 0) {
+            return false;
+        }
         $base_args = [
             'limit' => 10,
             'return' => 'objects',
@@ -487,11 +490,10 @@ class Fraud
         if (!function_exists('wc_get_orders')) {
             return false;
         }
-        $minutes = (int) Options::get('adoology_duplicate_block_minutes', 5);
+        $minutes = Options::minutes('adoology_duplicate_block_minutes', 5);
         if ($minutes <= 0) {
             return false;
         }
-        $minutes = min(1440, $minutes);
         $base_args = [
             'limit' => 1,
             'return' => 'ids',
