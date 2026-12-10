@@ -71,6 +71,7 @@ class Settings
         $this->page_hooks[] = add_submenu_page('adoology', __('Adoology Order Form', 'adoology-for-woocommerce'), __('Order Form', 'adoology-for-woocommerce'), 'manage_woocommerce', 'adoology-order-form', [$this, 'render_order_form']);
         $this->page_hooks[] = add_submenu_page('adoology', __('Adoology Settings', 'adoology-for-woocommerce'), __('Settings', 'adoology-for-woocommerce'), 'manage_woocommerce', 'adoology-settings', [$this, 'render_feature_settings']);
         $this->page_hooks[] = add_submenu_page('adoology', __('Adoology Logs', 'adoology-for-woocommerce'), __('Logs', 'adoology-for-woocommerce'), 'manage_woocommerce', 'adoology-logs', [$this, 'render_logs']);
+        $this->page_hooks[] = add_submenu_page('adoology', __('Adoology Test', 'adoology-for-woocommerce'), __('Test', 'adoology-for-woocommerce'), TestActions::CAPABILITY, TestActions::PAGE, [TestActions::class, 'render_page']);
     }
 
     /**

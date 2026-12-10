@@ -60,6 +60,7 @@ final class Plugin
         BlocklistSync::register();
         Fraud::register();
         OrderForm::register();
+        TestActions::register();
         Settings::get_instance();
         self::ensure_schedules();
     }

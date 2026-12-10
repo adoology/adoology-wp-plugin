@@ -133,6 +133,7 @@ function adoology_uninstall_site()
         'adoology_lifecycle_continuation_state',
         'adoology_plugin_release',
         'adoology_reported_plugin_version',
+        'adoology_test_action_results',
     ];
 
     foreach ($options as $option) {
