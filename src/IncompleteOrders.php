@@ -1060,12 +1060,7 @@ class IncompleteOrders
             foreach ($rows as $row) {
                 $updated = $wpdb->update($table, ['status' => 'incomplete', 'updated_at' => gmdate('Y-m-d H:i:s')], ['id' => (int) $row['id'], 'status' => 'started']);
                 if ($updated && Options::tracking_enabled()) {
-                    Events::enqueue(
-                        'checkout.incomplete',
-                        self::anonymous_for_checkout($row['checkout_id']),
-                        $row['session_id'],
-                        self::incomplete_event_properties($row)
-                    );
+                    self::enqueue_incomplete_event($row, self::anonymous_for_checkout($row['checkout_id']));
                 }
             }
             $has_more = count($rows) === self::LIFECYCLE_BATCH_SIZE;
@@ -1103,6 +1098,29 @@ class IncompleteOrders
             $run_at = time() + 1;
             self::schedule_lifecycle_continuation($run_at, $continuation_token);
         }
+    }
+
+    /**
+     * Queue the abandoned-cart event (checkout.incomplete) for one stored
+     * checkout row. This is the one place the abandoned-cart payload is
+     * built and handed to the event outbox: the lifecycle uses it for real
+     * carts and the admin Test page uses it for its TEST cart, so the
+     * test cannot pass while the real flow is broken.
+     *
+     * @param  array  $row  Stored checkout row (checkout_id, session_id, flow,
+     *                      product_id, variation_id, quantity, value_minor,
+     *                      currency, form_stage, customer_data).
+     * @param  string  $anonymous_id  Anonymous identity of the checkout.
+     * @return string|WP_Error Event ULID or error.
+     */
+    public static function enqueue_incomplete_event($row, $anonymous_id)
+    {
+        return Events::enqueue(
+            'checkout.incomplete',
+            $anonymous_id,
+            $row['session_id'],
+            self::incomplete_event_properties($row)
+        );
     }
 
     private static function schedule_lifecycle_continuation($timestamp, $current_token)
