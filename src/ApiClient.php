@@ -298,6 +298,25 @@ class ApiClient
     }
 
     /**
+     * Report the plugin version this site runs (after install or update).
+     *
+     * @param  string  $connection_id  Connection ID.
+     * @param  array  $payload  Version payload.
+     * @return array|WP_Error
+     */
+    public static function report_plugin_version($connection_id, $payload)
+    {
+        return self::request(
+            'POST',
+            '/channel-connections/' . rawurlencode((string) $connection_id) . '/plugin-version',
+            $payload,
+            self::new_idempotency_key(),
+            1,
+            10
+        );
+    }
+
+    /**
      * Extract an HTTP status from a client error.
      *
      * @param  mixed  $error  Error.

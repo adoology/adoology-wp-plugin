@@ -33,6 +33,10 @@ This plugin connects to the Adoology service (https://adoology.com), using https
 
 Data is sent under these conditions:
 
+* When a merchant selects Connect Store, the plugin sends the store name, store URL, WooCommerce REST API URL, timezone, currency, weight unit, plugin version, and synchronization settings. API requests use the saved workspace API key for authentication.
+* After the merchant approves WooCommerce's authorization screen, WooCommerce sends read/write API credentials and signed connection state to Adoology. Adoology uses that authorized access to import products, variations, inventory, customers, and orders, including customer names, contact details, billing/shipping addresses, purchased items, totals, and order status. Backend-managed WooCommerce webhooks deliver changes in these records to Adoology.
+* Connection checks run when requested and hourly while connected. Viewing the Sync page requests recent sync runs; selecting Sync Products Now requests a product import. These calls send the connection identifier and authentication headers.
+* Plugin updates: Adoology sends a signed plugin_updated event (new version number, download link, SHA-256 checksum, WordPress/PHP requirements, changelog) to this store's REST API; the hourly connection check can carry the same signed release. The plugin only accepts releases signed with the connection secret whose download link is this plugin's GitHub Release ZIP (https://github.com/adoology/adoology-wp-plugin/releases). WordPress then shows the update on the Plugins screen; WordPress itself downloads the ZIP from GitHub when the merchant selects Update Now or has auto-updates enabled. After the plugin version changes, the plugin sends Adoology the running plugin version, the previous reported version, and the WordPress and PHP versions. GitHub privacy statement: https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement
 * When a merchant selects Connect Store, the plugin lists the workspace's channel connections (a read-only request authenticated with the saved workspace API key) and looks for the one whose store URL matches this site. Nothing is created in Adoology. The store's WooCommerce access is set up from the Adoology panel, where Adoology imports products, variations, inventory, customers, and orders, including customer names, contact details, billing/shipping addresses, purchased items, totals, and order status.
 * Connection checks run hourly while connected. Viewing the Sync page requests recent sync runs; selecting Sync Products Now requests a product import. These calls send the connection identifier and authentication headers.
 * Disconnecting or uninstalling deletes the Adoology WooCommerce webhooks and API keys from this store, so no further store data is sent to Adoology. Data already delivered stays in the Adoology workspace until it is deleted there.
@@ -56,6 +60,10 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 
 == Changelog ==
 
+= Unreleased =
+* Receive signed plugin_updated events from Adoology and offer the new release through the native WordPress Plugins screen, Update Now and auto-updates. WordPress downloads the GitHub Release ZIP; on WordPress 6.4 or newer the ZIP's SHA-256 checksum is checked before install.
+* A site that missed the event picks up the same signed release from the hourly connection check.
+* Report the running plugin version to Adoology after an install or update.
 = 0.3.0 =
 * Connect Store no longer creates a connection in Adoology. It looks up this store's existing WooCommerce connection by site URL and links to it; add the store in the Adoology panel first. If no matching connection is found, the store stays disconnected and says so.
 * The Test Connection button is removed; the connection status is refreshed hourly.

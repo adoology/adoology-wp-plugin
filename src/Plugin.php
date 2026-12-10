@@ -30,6 +30,7 @@ final class Plugin
         add_action('plugins_loaded', [self::class, 'init']);
         add_action('before_woocommerce_init', [self::class, 'declare_woocommerce_compatibility']);
         add_filter('cron_schedules', [self::class, 'cron_schedules']);
+        PluginUpdate::register();
     }
 
     /**
@@ -94,6 +95,7 @@ final class Plugin
             IncompleteOrders::LIFECYCLE_HOOK,
             IncompleteOrders::COMPLETION_HOOK,
             Blocklist::REFRESH_HOOK,
+            PluginUpdate::REPORT_HOOK,
         ];
         foreach (array_merge($hooks, self::LEGACY_HOOKS) as $hook) {
             Scheduler::unschedule_hook($hook);

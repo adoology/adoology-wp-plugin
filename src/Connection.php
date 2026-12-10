@@ -290,6 +290,9 @@ class Connection
 
         self::store_backend_state($result);
         Options::delete('adoology_last_error');
+        // Missed-event safety: a site that was offline for a plugin_updated
+        // event picks the same signed release up from this existing check.
+        PluginUpdate::accept_from_sync($result);
 
         return true;
     }
@@ -311,6 +314,7 @@ class Connection
         // the status. Cron never creates anything in Adoology.
         if (self::is_connected()) {
             self::refresh_status();
+            PluginUpdate::report_if_needed();
         }
     }
 
@@ -340,6 +344,7 @@ class Connection
             'adoology_webhooks_paused_by_deactivation',
             'adoology_inbound_secret',
             'adoology_stock_subscription_state',
+            PluginUpdate::REPORTED_OPTION,
             Events::CONTINUATION_OPTION,
             IncompleteOrders::CONTINUATION_OPTION,
         ];

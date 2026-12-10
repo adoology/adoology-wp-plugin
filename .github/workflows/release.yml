@@ -97,6 +97,11 @@ jobs:
           test ! -e verify/adoology-for-woocommerce/review.md
           php -r "require 'verify/adoology-for-woocommerce/vendor/autoload.php'; exit(class_exists('Adoology\\Plugin') ? 0 : 1);"
 
+      - name: Write ZIP SHA-256
+        env:
+          ARCHIVE_NAME: ${{ steps.metadata.outputs.archive }}
+        run: sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256"
+
       - name: Create release and upload ZIP
         env:
           GH_TOKEN: ${{ github.token }}
@@ -105,14 +110,14 @@ jobs:
         shell: bash
         run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$ARCHIVE_NAME" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$GITHUB_REF_NAME" "$ARCHIVE_NAME" "${ARCHIVE_NAME}.sha256" --clobber --repo "$GITHUB_REPOSITORY"
           else
             release_flags=()
             if [[ "$RELEASE_VERSION" == *-* ]]; then
               release_flags+=(--prerelease)
             fi
 
-            gh release create "$GITHUB_REF_NAME" "$ARCHIVE_NAME" \
+            gh release create "$GITHUB_REF_NAME" "$ARCHIVE_NAME" "${ARCHIVE_NAME}.sha256" \
               --verify-tag \
               --generate-notes \
               --title "Adoology for WooCommerce ${RELEASE_VERSION}" \

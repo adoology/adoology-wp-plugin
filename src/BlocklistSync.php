@@ -48,18 +48,8 @@ class BlocklistSync
      */
     public static function verify_request($request)
     {
-        $raw = (string) $request->get_body();
-        $signature = strtolower((string) $request->get_header('X-Adoology-Signature'));
-        $payload = json_decode($raw, true);
-        $secret = Crypto::get_secret('adoology_webhook_secret');
-        $local_id = Connection::connection_id();
-        $connection_id = is_array($payload) ? sanitize_text_field((string) ($payload['connection_id'] ?? '')) : '';
-        $timestamp = is_array($payload) ? (int) ($payload['timestamp'] ?? 0) : 0;
-
-        if (!is_array($payload) || !preg_match('/^[a-f0-9]{64}$/', $signature) ||
-            $local_id === '' || !hash_equals($local_id, $connection_id) || abs(time() - $timestamp) > 300 ||
-            is_wp_error($secret) || $secret === '' ||
-            !hash_equals(hash_hmac('sha256', $raw, $secret), $signature)) {
+        $verified = SignedRequest::verify((string) $request->get_body(), (string) $request->get_header(SignedRequest::HEADER));
+        if (is_wp_error($verified)) {
             return new WP_Error('adoology_blocklist_sync_invalid', __('Invalid blocklist sync request.', 'adoology-for-woocommerce'), ['status' => 401]);
         }
 

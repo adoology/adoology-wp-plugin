@@ -11,6 +11,7 @@ use Adoology\Plugin;
  * Requires at least: 6.2
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
+ * Update URI: https://adoology.com/adoology-for-woocommerce
  * Text Domain: adoology-for-woocommerce
  * WC requires at least: 8.0
  * License: GPLv2 or later
