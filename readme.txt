@@ -5,7 +5,7 @@ Requires at least: 6.2
 Requires PHP: 7.4
 Requires Plugins: woocommerce
 Tested up to: 7.1
-Stable tag: 0.4.0
+Stable tag: 0.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,6 +60,9 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 5. Incomplete-order tracking is on by default: review the store privacy policy and obtain any required consent, or turn tracking off under Adoology > Settings.
 
 == Changelog ==
+
+= 0.5.0 =
+* New Adoology > Test page (site administrators only, connected stores only) with an Abandoned Cart Check: after a confirmation, it sends one abandoned cart marked "TEST — Plugin Test" to Adoology through the same code real abandoned carts use, and shows Adoology's real answer (HTTP status and response). Every run is logged, and the last result is shown on the page. Each run creates a TEST record in Adoology that you can find and delete there.
 
 = 0.4.0 =
 * Receive signed plugin_updated events from Adoology and offer the new release through the native WordPress Plugins screen, Update Now and auto-updates. WordPress downloads the GitHub Release ZIP; on WordPress 6.4 or newer the ZIP's SHA-256 checksum is checked before install.
