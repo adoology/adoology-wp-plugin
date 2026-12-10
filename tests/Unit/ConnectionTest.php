@@ -8,6 +8,7 @@ namespace Adoology\Tests\Unit;
 
 use Adoology\Connection;
 use Adoology\Crypto;
+use Adoology\SignedRequest;
 use Adoology\Tests\TestCase;
 use Mockery;
 use ReflectionMethod;
@@ -59,7 +60,7 @@ class ConnectionTest extends TestCase
      * @param  array<int, mixed>  $requests  Captured requests (by reference).
      * @param  array<int, array<int, mixed>>  $pages  List pages.
      */
-    private function stubLookupEnvironment(array &$options, array &$requests, array $pages, int $status = 200)
+    private function stubLookupEnvironment(array &$options, array &$requests, array $pages, int $status = 200, ?string $secret = null)
     {
         when('__')->returnArg();
         when('sanitize_text_field')->returnArg();
@@ -88,13 +89,21 @@ class ConnectionTest extends TestCase
         when('wp_parse_url')->alias(fn ($url, $component = -1) => parse_url($url, $component));
         when('esc_url_raw')->returnArg();
         when('home_url')->alias(fn ($path = '') => 'https://wp.test' . $path);
-        when('wp_safe_remote_request')->alias(function ($url, $arguments) use (&$requests, $pages, $status) {
+        when('wp_safe_remote_request')->alias(function ($url, $arguments) use (&$requests, $pages, $status, $secret) {
             $requests[] = ['url' => $url, 'method' => $arguments['method']];
             parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
             $page = (int) ($query['page'] ?? 1);
-            $body = $status === 200
-                ? ['data' => $pages[$page] ?? [], 'links' => ['next' => isset($pages[$page + 1]) ? 'next' : null]]
-                : ['message' => 'Unauthenticated.'];
+            $single = preg_match('#/channel-connections/([0-9A-Z]{26})$#', (string) parse_url($url, PHP_URL_PATH), $match) ? $match[1] : '';
+            if ($status !== 200) {
+                $body = ['message' => 'Unauthenticated.'];
+            } elseif ($single !== '') {
+                $body = ['data' => self::channel($single, 'https://wp.test')];
+                if ($secret !== null) {
+                    $body['meta'] = ['webhook_secret' => $secret];
+                }
+            } else {
+                $body = ['data' => $pages[$page] ?? [], 'links' => ['next' => isset($pages[$page + 1]) ? 'next' : null]];
+            }
 
             return [
                 'response' => ['code' => $status],
@@ -139,12 +148,69 @@ class ConnectionTest extends TestCase
         $this->assertSame([
             ['url' => 'https://api.adoology.com/v1/channel-connections', 'method' => 'GET'],
             ['url' => 'https://api.adoology.com/v1/channel-connections?page=2', 'method' => 'GET'],
+            ['url' => 'https://api.adoology.com/v1/channel-connections/01ARZ3NDEKTSV4RRFFQ69G5FA3', 'method' => 'GET'],
         ], $requests, 'Only GET lookups; never POST /channel-connections.');
         $this->assertTrue(Connection::is_connected());
         $this->assertSame('01ARZ3NDEKTSV4RRFFQ69G5FA3', $options['adoology_connection_id']);
         $this->assertSame('active', $options['adoology_connection_state']['status']);
         $this->assertSame('Store FA3', $options['adoology_connection_state']['name']);
         $this->assertArrayHasKey('adoology_connected_at', $options);
+        $this->assertArrayNotHasKey('adoology_last_error', $options);
+    }
+
+    /**
+     * @covers ::connect
+     * @covers ::store_signing_secret
+     */
+    public function test_connect_stores_signing_secret_so_signed_events_verify()
+    {
+        $options = [];
+        $requests = [];
+        $secret = str_repeat('e', 64);
+        $this->stubLookupEnvironment($options, $requests, [1 => [self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA3', 'https://wp.test')]], 200, strtoupper($secret));
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
+        $this->assertTrue(Connection::connect());
+
+        $this->assertSame($secret, Crypto::get_secret('adoology_webhook_secret'));
+        $body = (string) json_encode(['event' => 'plugin_updated', 'connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FA3', 'timestamp' => time()]);
+        $this->assertIsArray(SignedRequest::verify($body, hash_hmac('sha256', $body, $secret)));
+    }
+
+    /**
+     * @covers ::refresh_status
+     * @covers ::store_signing_secret
+     */
+    public function test_status_check_rotates_secret_and_keeps_it_when_absent_or_malformed()
+    {
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FA3'];
+        $requests = [];
+        $this->stubLookupEnvironment($options, $requests, [], 200, str_repeat('f', 64));
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+        $this->assertTrue(Crypto::set_secret('adoology_webhook_secret', str_repeat('a', 64)));
+
+        $this->assertTrue(Connection::refresh_status());
+        $this->assertSame(str_repeat('f', 64), Crypto::get_secret('adoology_webhook_secret'));
+
+        foreach ([null, 'not-a-secret', str_repeat('g', 64)] as $bad) {
+            $this->stubLookupEnvironment($options, $requests, [], 200, $bad);
+            $this->assertTrue(Connection::refresh_status());
+            $this->assertSame(str_repeat('f', 64), Crypto::get_secret('adoology_webhook_secret'));
+        }
+    }
+
+    /**
+     * @covers ::connect
+     */
+    public function test_connect_succeeds_without_secret_when_backend_omits_it()
+    {
+        $options = [];
+        $requests = [];
+        $this->stubLookupEnvironment($options, $requests, [1 => [self::channel('01ARZ3NDEKTSV4RRFFQ69G5FA3', 'https://wp.test')]]);
+        $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
+
+        $this->assertTrue(Connection::connect());
+        $this->assertSame('', Crypto::get_secret('adoology_webhook_secret'));
         $this->assertArrayNotHasKey('adoology_last_error', $options);
     }
 
@@ -290,7 +356,7 @@ class ConnectionTest extends TestCase
      */
     public function test_health_check_without_webhook_secret_only_refreshes_status()
     {
-        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV'];
+        $options = ['adoology_connection_id' => '01ARZ3NDEKTSV4RRFFQ69G5FAV', 'adoology_reported_plugin_version' => ADOOLOGY_VERSION];
         $requests = [];
         $this->stubDisconnectEnvironment($options, $requests, 200);
         $this->assertTrue(Crypto::set_secret('adoology_api_token', 'dc_workspace-token'));
