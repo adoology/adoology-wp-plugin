@@ -136,10 +136,37 @@ class Connection
         }
         Options::update('adoology_connection_id', $connection_id);
         self::store_backend_state(['data' => $connection]);
+        // The list lookup carries no secrets; the single-connection read
+        // supplies the signing secret. If it fails, the hourly check retries.
+        self::refresh_status();
         Options::delete('adoology_create_idempotency_key');
         Options::delete('adoology_last_error');
 
         return true;
+    }
+
+    /**
+     * Keep the connection's signing secret from an authenticated
+     * single-connection read (meta.webhook_secret). Adoology signs
+     * plugin_updated and blocklist events with it. A missing value keeps
+     * the stored secret; a different valid value replaces it (rotation).
+     *
+     * @param  mixed  $response  GET /channel-connections/{id} response.
+     * @return bool Whether a secret was stored.
+     */
+    private static function store_signing_secret($response)
+    {
+        $secret = is_array($response) && isset($response['meta']['webhook_secret']) ? $response['meta']['webhook_secret'] : null;
+        if (!is_string($secret) || !preg_match('/^[a-f0-9]{64}$/Di', $secret)) {
+            return false;
+        }
+        $secret = strtolower($secret);
+        $current = Crypto::get_secret('adoology_webhook_secret');
+        if (!is_wp_error($current) && hash_equals($current, $secret)) {
+            return true;
+        }
+
+        return !is_wp_error(Crypto::set_secret('adoology_webhook_secret', $secret));
     }
 
     /**
@@ -289,6 +316,7 @@ class Connection
         }
 
         self::store_backend_state($result);
+        self::store_signing_secret($result);
         Options::delete('adoology_last_error');
         // Missed-event safety: a site that was offline for a plugin_updated
         // event picks the same signed release up from this existing check.
