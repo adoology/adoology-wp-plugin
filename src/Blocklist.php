@@ -248,7 +248,7 @@ class Blocklist
     }
 
     /**
-     * Report a stopped attempt so Adoology can count it against the blocks.
+     * Report a checkout that matched the blocklist.
      *
      * @param  array  $matches  Matches from match().
      */

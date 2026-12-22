@@ -161,9 +161,39 @@ class BlocklistTest extends TestCase
     /**
      * @covers \Adoology\Fraud::evaluate
      */
-    public function test_checkout_from_a_blocked_phone_is_refused_regardless_of_score()
+    public function test_checkout_from_a_blocked_phone_is_accepted_and_flagged()
     {
         expectApplied('adoology_blocklist_available')->andReturn(true);
+        $this->options['adoology_fraud_flag_threshold'] = 100;
+        $this->storeList(['phone' => [hash('sha256', '+8801711311160') => ['blk_phone', 0]]]);
+
+        $result = Fraud::evaluate(['billing_phone' => '+880 1711-311160'], [42], false);
+
+        $this->assertSame('flag', $result['action']);
+        $this->assertSame(['blocklist_phone'], $result['signals']);
+    }
+
+    /**
+     * @covers \Adoology\Fraud::evaluate
+     */
+    public function test_a_blocked_shopper_still_goes_through_the_other_checks()
+    {
+        expectApplied('adoology_blocklist_available')->andReturn(true);
+        $this->storeList(['phone' => [hash('sha256', '+8801711311160') => ['blk_phone', 0]]]);
+
+        $result = Fraud::evaluate(['billing_phone' => '+880 1711-311160', 'honeypot' => 'bot'], [42], false);
+
+        $this->assertSame('block', $result['action']);
+        $this->assertSame(['blocklist_phone', 'honeypot'], $result['signals']);
+    }
+
+    /**
+     * @covers \Adoology\Fraud::evaluate
+     */
+    public function test_a_store_can_choose_to_refuse_blocked_shoppers()
+    {
+        expectApplied('adoology_blocklist_available')->andReturn(true);
+        expectApplied('adoology_blocklist_checkout_action')->andReturn('block');
         $this->options['adoology_fraud_block_threshold'] = 100;
         $this->storeList(['phone' => [hash('sha256', '+8801711311160') => ['blk_phone', 0]]]);
 

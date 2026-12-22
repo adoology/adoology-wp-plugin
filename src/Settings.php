@@ -676,7 +676,7 @@ class Settings
             <?php if (Blocklist::available()) : ?>
             <?php $blocklist = Blocklist::summary(); ?>
             <h2><?php esc_html_e('Workspace blocklist', 'adoology-for-woocommerce'); ?></h2>
-            <p><?php esc_html_e('Phones, IP addresses and devices blocked in Adoology are refused at checkout. Manage the list in Adoology → Settings → Blocklist.', 'adoology-for-woocommerce'); ?></p>
+            <p><?php esc_html_e('Phones, IP addresses and devices blocked in Adoology are flagged at checkout; the order is still accepted. Manage the list in Adoology → Settings → Blocklist.', 'adoology-for-woocommerce'); ?></p>
             <p><?php
             if ($blocklist['fetched_at'] > 0) {
                 printf(
@@ -736,7 +736,7 @@ class Settings
                     <?php $this->number_row('adoology_incomplete_expire_days', __('Expire data after (days)', 'adoology-for-woocommerce'), 1, 90, 7); ?>
                     <?php $this->checkbox_row('adoology_fraud_enabled', __('Fraud and bot protection', 'adoology-for-woocommerce')); ?>
                     <?php if (Blocklist::available()) : ?>
-                        <?php $this->checkbox_row('adoology_blocklist_enabled', __('Enforce the Adoology blocklist at checkout', 'adoology-for-woocommerce')); ?>
+                        <?php $this->checkbox_row('adoology_blocklist_enabled', __('Check the Adoology blocklist at checkout', 'adoology-for-woocommerce')); ?>
                     <?php endif; ?>
                     <tr><th scope="row"><label for="adoology_ip_source"><?php esc_html_e('Visitor IP comes from', 'adoology-for-woocommerce'); ?></label></th><td>
                         <?php $ip_source = (string) Options::get('adoology_ip_source', 'remote_addr'); ?>
