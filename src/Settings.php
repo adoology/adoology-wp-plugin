@@ -111,6 +111,10 @@ class Settings
             'adoology_blocklist_enabled' => 'yes',
             'adoology_order_form_enabled' => 'yes',
         ];
+        if (!Blocklist::available()) {
+            // Its checkbox is not on the form yet, so saving would store "no".
+            unset($checkbox_defaults['adoology_blocklist_enabled']);
+        }
         foreach ($checkbox_defaults as $option => $default) {
             register_setting('adoology_features', $option, [
                 'type' => 'string',

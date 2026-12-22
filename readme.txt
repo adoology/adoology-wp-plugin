@@ -67,6 +67,7 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 * The order identity fields (device, session, checkout, anonymous ID) are set up when the plugin is activated or updated. Uninstalling keeps them on existing orders.
 * Checkout events now include the device ID.
 * Once the workspace blocklist is switched on, an order from a blocked phone, IP address or device is accepted and flagged instead of refused. A store can still refuse it with the adoology_blocklist_checkout_action filter.
+* Fixed: saving the settings while the blocklist option was hidden stored it as off.
 
 = 0.5.0 =
 * New Adoology > Test page (site administrators only, connected stores only) with an Abandoned Cart Check: after a confirmation, it sends one abandoned cart marked "TEST — Plugin Test" to Adoology through the same code real abandoned carts use, and shows Adoology's real answer (HTTP status and response). Every run is logged, and the last result is shown on the page. Each run creates a TEST record in Adoology that you can find and delete there.

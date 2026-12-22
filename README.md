@@ -330,8 +330,9 @@ Phones, IP addresses and devices blocked in Adoology (Settings → Blocklist) ar
 The check is off until it is switched on. Do this once the Adoology API serves `GET /v1/blocklist/store-copy`:
 
 1. Add `define('ADOOLOGY_BLOCKLIST_AVAILABLE', true);` to `wp-config.php`.
-2. Open Adoology → Fraud Protection and click **Sync now**. The page shows how many blocks were synced.
-3. If the store is behind Cloudflare or a proxy, set **Visitor IP comes from** in the settings, or IP blocks will match the proxy.
+2. Open Adoology → Settings and make sure **Check the Adoology blocklist at checkout** is ticked. Versions up to 0.5.0 could save it as off while it was hidden.
+3. Open Adoology → Fraud Protection and click **Sync now**. The page shows how many blocks were synced.
+4. If the store is behind Cloudflare or a proxy, set **Visitor IP comes from** in the settings, or IP blocks will match the proxy.
 
 The list then refreshes every five minutes. Remove the line to switch it off again.
 
