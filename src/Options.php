@@ -184,6 +184,7 @@ class Options
             'adoology_plugin_release',
             'adoology_reported_plugin_version',
             'adoology_test_action_results',
+            'adoology_identity_fields',
         ];
     }
 }

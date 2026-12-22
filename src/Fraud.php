@@ -60,9 +60,9 @@ class Fraud
     public static function validate_checkout($data, $errors)
     {
         if (!self::enabled()) {
-            // Explicit blocks apply even with risk scoring turned off.
+            // The blocklist applies even with risk scoring turned off.
             $listed = self::blocklist_assessment($data['billing_phone'] ?? '', $data['billing_country'] ?? '', true);
-            if ($listed !== null) {
+            if ($listed !== null && $listed['action'] === 'block') {
                 $errors->add('adoology_risk_blocked', self::rejection_message($listed));
             }
 
@@ -125,9 +125,9 @@ class Fraud
             'honeypot' => '',
         ];
         if (!self::enabled()) {
-            // Explicit blocks apply even with risk scoring turned off.
+            // The blocklist applies even with risk scoring turned off.
             $listed = self::blocklist_assessment($data['billing_phone'], $data['billing_country'], true);
-            if ($listed !== null && class_exists('Automattic\\WooCommerce\\StoreApi\\Exceptions\\RouteException')) {
+            if ($listed !== null && $listed['action'] === 'block' && class_exists('Automattic\\WooCommerce\\StoreApi\\Exceptions\\RouteException')) {
                 throw new RouteException('adoology_risk_blocked', esc_html(self::rejection_message($listed)), 403);
             }
 
@@ -168,12 +168,12 @@ class Fraud
     {
         $raw_phone = sanitize_text_field((string) ($data['billing_phone'] ?? $data['phone'] ?? ''));
         $listed = self::blocklist_assessment($raw_phone, (string) ($data['billing_country'] ?? $data['country'] ?? ''), $count_attempt);
-        if ($listed !== null) {
+        if ($listed !== null && $listed['action'] === 'block') {
             return $listed;
         }
 
         $score = 0;
-        $signals = [];
+        $signals = $listed['signals'] ?? [];
         $phone = self::normalize_phone($raw_phone);
         $email = sanitize_email((string) ($data['billing_email'] ?? $data['email'] ?? ''));
         $agent = strtolower(sanitize_text_field(wp_unslash((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''))));
@@ -215,6 +215,9 @@ class Fraud
         $hold = min(100, max($flag, (int) Options::get('adoology_fraud_hold_threshold', 60)));
         $block = min(100, max($hold, (int) Options::get('adoology_fraud_block_threshold', 90)));
         $action = $score >= $block ? 'block' : ($score >= $hold ? 'hold' : ($score >= $flag ? 'flag' : 'allow'));
+        if ($listed !== null && $action === 'allow') {
+            $action = 'flag';
+        }
 
         return [
             'score' => $score,
@@ -224,13 +227,15 @@ class Fraud
     }
 
     /**
-     * Block outright when the phone, IP or device is on the workspace
-     * blocklist. Set directly, not through the score, so changing risk
-     * thresholds never weakens an explicit block.
+     * Assess a phone, IP or device on the workspace blocklist. The order is
+     * accepted and flagged; Adoology shows it as "Fraud suspected". A store
+     * that wants to refuse it instead returns 'block' from the
+     * adoology_blocklist_checkout_action filter. Set directly, not through
+     * the score, so changing risk thresholds never weakens it.
      *
      * @param  string  $raw_phone  Billing phone as entered.
      * @param  string  $country  Billing country.
-     * @param  bool  $report  Report the stopped attempt to Adoology.
+     * @param  bool  $report  Report the match to Adoology.
      * @return array|null
      */
     public static function blocklist_assessment($raw_phone, $country, $report)
@@ -252,7 +257,7 @@ class Fraud
 
         return [
             'score' => 100,
-            'action' => 'block',
+            'action' => apply_filters('adoology_blocklist_checkout_action', 'flag', $matches) === 'block' ? 'block' : 'flag',
             'signals' => array_values(array_unique(array_map(static fn ($match) => 'blocklist_' . $match['type'], $matches))),
         ];
     }

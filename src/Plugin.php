@@ -51,6 +51,8 @@ final class Plugin
         }
 
         Database::maybe_upgrade();
+        IdentityFields::install();
+        add_action('init', [IdentityFields::class, 'register']);
         Connection::register();
         KeyRevocation::register();
         Events::register();
@@ -78,6 +80,7 @@ final class Plugin
         }
         Options::install_defaults();
         Database::install();
+        IdentityFields::install();
         self::ensure_schedules();
         foreach (self::LEGACY_HOOKS as $legacy_hook) {
             Scheduler::unschedule_hook($legacy_hook);
