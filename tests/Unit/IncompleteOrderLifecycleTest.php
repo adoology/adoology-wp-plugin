@@ -8,6 +8,7 @@ namespace Adoology\Tests\Unit;
 
 use Adoology\Crypto;
 use Adoology\Database;
+use Adoology\Device;
 use Adoology\IncompleteOrders;
 use Adoology\OrderForm;
 use Adoology\Plugin;
@@ -197,6 +198,23 @@ class IncompleteOrderLifecycleTest extends TestCase
             ['product_id' => 40, 'variation_id' => 0, 'quantity' => 1, 'product_name' => 'Leather Wallet', 'product_image' => 'https://woo.test/wp-content/uploads/img-66-300x300.png'],
         ], $events[0]['properties']['items']);
         $this->assertContains('COMMIT', $this->db->operations);
+    }
+
+    public function test_every_checkout_event_carries_the_browser_device_id()
+    {
+        $device_id = '92345678-1234-4234-8234-123456789abc';
+        $_COOKIE[Device::COOKIE] = $device_id;
+        $this->assertTrue(IncompleteOrders::store_snapshot(self::CHECKOUT, $this->snapshot()));
+        $order = $this->order();
+        $order->update_meta_data(Device::META_KEY, $device_id);
+
+        // The payment callback has no shopper cookie; the order carries the ID.
+        unset($_COOKIE[Device::COOKIE]);
+        IncompleteOrders::mark_complete(self::CHECKOUT, 501, $order);
+
+        $events = $this->events();
+        $this->assertSame(['checkout.started', 'checkout.converted'], array_column($events, 'name'));
+        $this->assertSame([$device_id, $device_id], array_column(array_column($events, 'properties'), 'device_id'));
     }
 
     public function test_expiring_checkout_enqueues_terminal_event_that_survives_purge()

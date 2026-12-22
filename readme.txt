@@ -43,7 +43,7 @@ Data is sent under these conditions:
 * Disconnecting or uninstalling deletes the Adoology WooCommerce webhooks and API keys from this store, so no further store data is sent to Adoology. Data already delivered stays in the Adoology workspace until it is deleted there.
 * Incomplete-order tracking is enabled by default on new installs (existing installs keep their saved setting) and can be turned off under Adoology > Settings. While enabled and the store is connected, checkout activity queues events containing browser/checkout/session identifiers, available customer name, phone, email and address, product/variation identifiers, quantities, amounts, currency, landing page, form stage, timestamps, lifecycle status, and associated order identifiers. Events are delivered to the connected workspace by background jobs, including retries after failed delivery.
 * The workspace blocklist is enabled by default. Every five minutes, and when Adoology signals a change, the plugin downloads hashed blocked values (no raw phone numbers or IP addresses). When a checkout is refused because of it, the plugin queues an event with the matched block identifiers and types, the visitor's IP address and browser, and anonymous/session identifiers.
-* A first-party cookie, adoology_device_id, holds a random device identifier (also kept in the browser's localStorage). It is saved on new orders and compared with the blocklist.
+* A first-party cookie, adoology_device_id, holds a random device identifier (also kept in the browser's localStorage). It is saved on new orders, sent with checkout events, and compared with the blocklist.
 * Fraud protection is enabled by default. When an order is assessed, or an order-form submission is blocked, the plugin queues risk events containing order or product identifiers, risk score, action, and risk signals. These events can be delivered even when incomplete-order tracking is disabled.
 * Checkout and risk events include the visitor's IP address (taken from the source chosen in Settings: direct connection, Cloudflare, or proxy) and user agent, plus anonymous/session identifiers. They are delivered only when a store connection and workspace API key are configured. Local encrypted checkout data and queued events follow the configured retention period; removing local data does not erase data already delivered to Adoology.
 
@@ -60,6 +60,12 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 5. Incomplete-order tracking is on by default: review the store privacy policy and obtain any required consent, or turn tracking off under Adoology > Settings.
 
 == Changelog ==
+
+= Unreleased =
+* Orders created outside the WooCommerce checkout, for example by landing-page plugins, now carry the shopper's device ID.
+* A shopper without a device ID (cached page, cleared cookies) gets one when the order is placed, so the order is never saved without it. Orders made by staff, the REST API or background jobs have no shopper device; the plugin logs them instead.
+* The order identity fields (device, session, checkout, anonymous ID) are set up when the plugin is activated or updated. Uninstalling keeps them on existing orders.
+* Checkout events now include the device ID.
 
 = 0.5.0 =
 * New Adoology > Test page (site administrators only, connected stores only) with an Abandoned Cart Check: after a confirmation, it sends one abandoned cart marked "TEST — Plugin Test" to Adoology through the same code real abandoned carts use, and shows Adoology's real answer (HTTP status and response). Every run is logged, and the last result is shown on the page. Each run creates a TEST record in Adoology that you can find and delete there.

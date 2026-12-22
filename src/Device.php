@@ -27,6 +27,8 @@ class Device
         add_action('wp_enqueue_scripts', [self::class, 'enqueue_keeper']);
         add_action('woocommerce_checkout_create_order', [self::class, 'attach'], 20, 1);
         add_action('woocommerce_store_api_checkout_update_order_from_request', [self::class, 'attach'], 15, 1);
+        // Landing-page plugins create orders without the checkout hooks above.
+        add_action('woocommerce_new_order', [self::class, 'order_created'], 15, 2);
     }
 
     /**
@@ -76,11 +78,12 @@ class Device
     {
         $value = isset($_COOKIE[self::COOKIE]) ? strtolower(sanitize_text_field(wp_unslash($_COOKIE[self::COOKIE]))) : '';
 
-        return preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D', $value) ? $value : '';
+        return self::is_valid($value) ? $value : '';
     }
 
     /**
-     * Save the device ID on a new order.
+     * Save the shopper's device ID on an order, creating the ID when this
+     * browser does not have one yet (cached page, cookies cleared).
      *
      * @param  WC_Order  $order  Order.
      */
@@ -90,9 +93,77 @@ class Device
             return;
         }
         $device_id = self::from_cookie();
-        if ($device_id !== '') {
-            $order->update_meta_data(self::META_KEY, $device_id);
+        if ($device_id === '') {
+            if (self::is_valid($order->get_meta(self::META_KEY, true))) {
+                return;
+            }
+            if (headers_sent()) {
+                Logger::log('warning', 'Device ID saved on the order but not in the browser: the page had already started.', ['order_id' => (int) $order->get_id()]);
+            }
+            $device_id = self::id();
         }
+        $order->update_meta_data(self::META_KEY, $device_id);
+    }
+
+    /**
+     * Bind the device ID to an order created outside the WooCommerce
+     * checkout. An order made by staff, an API client or a background job
+     * has no shopper browser: it is logged instead, because saving the
+     * staff browser's ID would make unrelated customers look like one device.
+     *
+     * @param  int  $order_id  Order ID.
+     * @param  mixed  $order  Order object passed by the hook, when available.
+     */
+    public static function order_created($order_id, $order = null)
+    {
+        if (!$order instanceof WC_Order) {
+            $order = wc_get_order($order_id);
+        }
+        if (!$order instanceof WC_Order || self::is_valid($order->get_meta(self::META_KEY, true))) {
+            return;
+        }
+        if (!self::is_shopper_request()) {
+            Logger::log('info', 'Order has no device ID: it was not created from a shopper browser.', ['order_id' => (int) $order_id]);
+
+            return;
+        }
+        self::attach($order);
+        $order->save_meta_data();
+    }
+
+    /**
+     * Whether the current request comes from a shopper's browser.
+     *
+     * @return bool
+     */
+    private static function is_shopper_request()
+    {
+        if (wp_doing_cron() || (defined('WP_CLI') && WP_CLI)) {
+            return false;
+        }
+        if (wp_doing_ajax()) {
+            // Landing pages post to admin-ajax.php too; staff screens do so from wp-admin.
+            return strpos((string) wp_get_raw_referer(), (string) admin_url()) !== 0;
+        }
+        if (is_admin()) {
+            return false;
+        }
+
+        // WooCommerce's REST API (/wc/v3 and similar) serves integrations; /wc/store serves shoppers.
+        $uri = rawurldecode(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'] ?? '')));
+
+        return !preg_match('#/wc/v[0-9]+/|/wc-(?:api|admin|analytics)/#', $uri);
+    }
+
+    /**
+     * Whether a value is a well-formed device ID.
+     *
+     * @param  mixed  $value  Value.
+     * @return bool
+     */
+    private static function is_valid($value)
+    {
+        return is_string($value) && preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D', $value) === 1;
     }
 
     /**
