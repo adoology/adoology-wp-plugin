@@ -50,7 +50,7 @@ class DeviceTest extends TestCase
 
     protected function tear_down()
     {
-        unset($_COOKIE[Device::COOKIE], $_SERVER['REQUEST_URI']);
+        unset($_COOKIE[Device::COOKIE], $_SERVER['REQUEST_URI'], $_SERVER['HTTP_USER_AGENT']);
         parent::tear_down();
     }
 
@@ -108,10 +108,11 @@ class DeviceTest extends TestCase
      *
      * @dataProvider requests_without_a_shopper
      */
-    public function test_order_without_a_shopper_browser_is_logged_and_never_takes_the_staff_device($functions, $uri)
+    public function test_order_without_a_shopper_browser_is_logged_and_never_takes_the_staff_device($functions, $uri, $user_agent = 'Mozilla/5.0')
     {
         $_COOKIE[Device::COOKIE] = self::COOKIE_ID;
         $_SERVER['REQUEST_URI'] = $uri;
+        $_SERVER['HTTP_USER_AGENT'] = $user_agent;
         foreach ($functions as $function => $value) {
             when($function)->justReturn($value);
         }
@@ -129,6 +130,8 @@ class DeviceTest extends TestCase
             'staff order screen' => [['is_admin' => true], '/wp-admin/admin.php?page=wc-orders&action=new'],
             'staff ajax' => [['is_admin' => true, 'wp_doing_ajax' => true, 'wp_get_raw_referer' => 'https://shop.test/wp-admin/admin.php'], '/wp-admin/admin-ajax.php'],
             'scheduled job' => [['wp_doing_cron' => true], '/wp-cron.php'],
+            'scheduled job run through admin-ajax with the staff cookies' => [['is_admin' => true, 'wp_doing_ajax' => true, 'wp_get_raw_referer' => false, 'doing_action' => true], '/wp-admin/admin-ajax.php?action=as_async_request_queue_runner'],
+            'other background request WordPress sends to itself' => [['is_admin' => true, 'wp_doing_ajax' => true, 'wp_get_raw_referer' => false], '/wp-admin/admin-ajax.php?action=wp_background_job', 'WordPress/6.8; https://shop.test'],
             'REST integration' => [[], '/wp-json/wc/v3/orders'],
             'REST integration without pretty links' => [[], '/index.php?rest_route=%2Fwc%2Fv3%2Forders'],
         ];

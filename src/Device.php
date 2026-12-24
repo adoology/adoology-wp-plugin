@@ -141,6 +141,11 @@ class Device
         if (wp_doing_cron() || (defined('WP_CLI') && WP_CLI)) {
             return false;
         }
+        // Background jobs also run through admin-ajax, in a request WordPress
+        // sends to itself with the cookies of whoever triggered it.
+        if (doing_action('action_scheduler_run_queue') || strpos(sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'] ?? '')), 'WordPress/') === 0) {
+            return false;
+        }
         if (wp_doing_ajax()) {
             // Landing pages post to admin-ajax.php too; staff screens do so from wp-admin.
             return strpos((string) wp_get_raw_referer(), (string) admin_url()) !== 0;

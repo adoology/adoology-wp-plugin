@@ -63,7 +63,7 @@ The plugin bundles its CSS and JavaScript locally. Storefront tracking requests 
 
 = Unreleased =
 * Orders created outside the WooCommerce checkout, for example by landing-page plugins, now carry the shopper's device ID.
-* A shopper without a device ID (cached page, cleared cookies) gets one when the order is placed, so the order is never saved without it. Orders made by staff, the REST API or background jobs have no shopper device; the plugin logs them instead.
+* A shopper without a device ID (cached page, cleared cookies) gets one when the order is placed, so the order is never saved without it. Orders made by staff, the REST API or background jobs have no shopper device; the plugin logs them instead. This includes background jobs WordPress runs with a staff member's cookies.
 * The order identity fields (device, session, checkout, anonymous ID) are set up when the plugin is activated or updated. Uninstalling keeps them on existing orders.
 * Checkout events now include the device ID.
 
