@@ -422,6 +422,7 @@ class IncompleteOrders
         }
         if ($tracking) {
             $customer['anonymous_id'] = substr(sanitize_text_field((string) ($data['anonymous_id'] ?? '')), 0, 128);
+            $customer['device_id'] = Device::id();
             $customer['items'] = self::sanitize_items($data['items'] ?? []);
             $customer['_billing_contact'] = !empty($previous['_billing_contact']) || !empty($data['billing_contact']);
             if ($generation !== null && $generation > ($previous['_capture_generation'] ?? 0)) {
@@ -944,11 +945,16 @@ class IncompleteOrders
                             $identity = self::is_uuid($rowAnonymous) && $rowSession !== ''
                                 ? ['anonymous_id' => $rowAnonymous, 'checkout_id' => $checkout_id, 'session_id' => $rowSession]
                                 : self::identity_for_checkout($checkout_id);
-                            $event = Events::enqueue('checkout.' . $status, $identity['anonymous_id'], $identity['session_id'], [
+                            $properties = [
                                 'checkout_id' => $checkout_id,
                                 'order_id' => (int) $order_id,
                                 'status' => $status,
-                            ]);
+                            ];
+                            $device_id = (string) $order->get_meta(Device::META_KEY, true);
+                            if ($device_id !== '') {
+                                $properties['device_id'] = $device_id;
+                            }
+                            $event = Events::enqueue('checkout.' . $status, $identity['anonymous_id'], $identity['session_id'], $properties);
                             if (is_wp_error($event)) {
                                 $wpdb->query('ROLLBACK');
 
@@ -1601,6 +1607,9 @@ class IncompleteOrders
             'form_stage' => $row['form_stage'],
             'customer' => self::public_customer($customer),
         ];
+        if (!empty($customer['device_id'])) {
+            $properties['device_id'] = (string) $customer['device_id'];
+        }
         $product_name = self::product_name($product_id, $variation_id);
         if ($product_name !== '') {
             $properties['product_name'] = $product_name;
